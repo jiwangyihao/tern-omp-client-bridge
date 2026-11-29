@@ -155,7 +155,7 @@ export class DraftBridge {
 		const imagePaste = images.map(path => JSON.stringify(pathToFileURL(path).href)).join(" ");
 		const reactive = hasReactiveComposer(this.ctx.ui);
 		if (imagePaste && reactive) {
-			// 19.2.1 routes a focused paste through the native loader; without focus it
+			// The reactive host routes a focused paste through the native loader; without focus it
 			// inserts the exact payload as literal text. No focus/attachment query is exposed.
 			if (this.ctx.ui.getEditorText().includes(imagePaste)) {
 				throw new BridgeError("image_paste_unavailable", "The image paste path is already literal text in this draft; its native handoff could not be distinguished. The draft was not changed.");

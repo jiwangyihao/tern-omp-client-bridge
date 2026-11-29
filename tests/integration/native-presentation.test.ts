@@ -252,7 +252,7 @@ describe("registered Bridge Tern presentation and unchanged ANSI", () => {
 		expect(options).toEqual({ expanded: false, isPartial: false });
 	});
 
-	for (const mismatch of ["VERSION", "askToolRenderer"] as const) {
+	for (const mismatch of ["VERSION", "askToolRenderer", "CustomEditor"] as const) {
 		test(`incompatible registry (${mismatch}) rejects before any Bridge overrides or lifecycle hooks`, async () => {
 			const registrations: string[] = [];
 			const hooks: string[] = [];
@@ -262,7 +262,11 @@ describe("registered Bridge Tern presentation and unchanged ANSI", () => {
 				// host prototype, loader or renderer implementation to emulate failure.
 				const pi = new Proxy(api.pi, {
 					get(target, key, receiver) {
-						if (key === mismatch) return mismatch === "VERSION" ? "incompatible-fixture-version" : undefined;
+						if (key === mismatch) {
+							if (mismatch === "VERSION") return "incompatible-fixture-version";
+							if (mismatch === "askToolRenderer") return { ...target.askToolRenderer };
+							return target.CustomEditor.bind(null);
+						}
 						return Reflect.get(target, key, receiver);
 					},
 				});

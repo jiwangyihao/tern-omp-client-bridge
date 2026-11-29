@@ -20,19 +20,22 @@ export interface MetadataContext extends Pick<ExtensionContext, "cwd" | "hasUI" 
 	readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId" | "getSessionFile">;
 }
 
-type TargetPolicy = Required<Pick<NativeMetadata, "approvalCacheTargets">>;
+interface FilePolicy extends Required<Pick<NativeMetadata, "approvalCacheTargets">> {
+	// OMP 19.3 adds an optional tier-only / prompting query. Let the host interpret it.
+	approval(args: unknown, context?: ApprovalContextSource, query?: { prompts?: boolean }): ToolApprovalDecision;
+}
 
-function hasTargetPolicy(tool: object): tool is TargetPolicy {
-	return "approvalCacheTargets" in tool && typeof tool.approvalCacheTargets === "function";
+function hasFilePolicy(tool: { approval: unknown }): tool is FilePolicy {
+	return typeof tool.approval === "function" && "approvalCacheTargets" in tool && typeof tool.approvalCacheTargets === "function";
 }
 
 /** 19's file grants identify agent-host paths, not a file on the bound device. */
-function filePolicy(name: ToolName, tool: TargetPolicy & { approval: (args: unknown, context?: ApprovalContextSource) => ToolApprovalDecision }, session: ToolSession) {
+function filePolicy(name: ToolName, tool: FilePolicy, session: ToolSession): FilePolicy {
 	const client = (args: unknown) => isRecord(args) && routeTool(name, args).client;
 	return {
 		approvalCacheTargets: (args: unknown) => client(args) ? undefined : tool.approvalCacheTargets(args),
-		approval(args: unknown, context?: ApprovalContextSource): ToolApprovalDecision {
-			const decision = tool.approval(args, context);
+		approval(args, context, query) {
+			const decision = tool.approval(args, context, query);
 			if (!client(args) || (typeof decision === "object" && (decision.policy || decision.override))) return decision;
 			const { approvalMode, userPolicies } = resolveApprovalFromContext(context ?? { settings: session.settings });
 			// The installed 18 types predate this mode. A 19 cached-mode read without
@@ -81,7 +84,7 @@ export function nativeMetadata(api: Pick<ExtensionAPI, "pi">, context: () => Met
 			loadMode: tool.loadMode,
 			strict: tool.strict,
 			approval: tool.approval,
-			...(hasTargetPolicy(tool) && typeof tool.approval === "function" ? filePolicy(name, { approval: tool.approval, approvalCacheTargets: tool.approvalCacheTargets }, session) : {}),
+			...(hasFilePolicy(tool) ? filePolicy(name, tool, session) : {}),
 			...("concurrency" in tool ? { concurrency: tool.concurrency } : {}),
 			...("readsSkillUris" in tool ? { readsSkillUris: tool.readsSkillUris } : {}),
 			...("formatApprovalDetails" in tool ? { formatApprovalDetails: tool.formatApprovalDetails } : {}),

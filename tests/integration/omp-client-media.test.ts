@@ -38,7 +38,7 @@ function nodes(child: NativeChild, cx: DescribeContext): NativeNode[] {
 test("a client image read shows its returned bytes in OMP's grouped read, even from an older broker", async () => {
 	const root = await mkdtemp(join(tmpdir(), "bridge-client-media-"));
 	const database = new Database(":memory:");
-	const settings = await Settings.init({ cwd: root, agentDir: join(root, "agent"), inMemory: true, overrides: { "tools.approval": { read: "allow" } } });
+	const settings = await Settings.loadIsolated({ cwd: root, agentDir: join(root, "agent"), inMemory: true, overrides: { "tools.approval": { read: "allow" } } });
 	const manager = SessionManager.inMemory(root);
 	const auth = new AuthStorage(new SqliteAuthCredentialStore(database));
 	const models = new ModelRegistry(auth, join(root, "models.yml"), { ignoreLocalModelConfig: true, cacheDbPath: join(root, "models.db"), settings });

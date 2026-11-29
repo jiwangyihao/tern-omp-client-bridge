@@ -9,6 +9,7 @@ import { DraftBridge } from "./draft.ts";
 import { parameters, routeTool, withClientRouting } from "./routing.ts";
 import { nativeMetadata, type NativeMetadata } from "./native-metadata.ts";
 import { nativePresentations } from "./native-presentation.ts";
+import { legacyHostAdapter } from "./host-adapter.ts";
 import { BackgroundDelivery } from "./background.ts";
 import { prepareAttachmentEditor } from "./native-attachment-editor.ts";
 import { bindingMessage } from "./binding-history.ts";
@@ -62,9 +63,11 @@ export function bindingDescription(state: ServerState): string {
 	return `Client target: ${target}${actor}; revision ${state.binding.revision}.${selection} Agent host remains the default for eval/bash. Client resources use client:///absolute/path; copy complete snapshot headers verbatim, including provenance query and hash.`;
 }
 
-/** 19.2.1 dispatches pure tool-command lines before the replacement's execute. */
+/** Reactive hosts may dispatch pure tool-command lines before the replacement's execute. */
 function clientBashTransport(api: ExtensionAPI, settings: () => Settings): ((command: string) => boolean) | undefined {
-	if (!("servesToolCommandLine" in api.pi.BashTool.prototype)) return undefined;
+	// Only the legacy ABI is known to have no pre-execute dispatcher. Never silently
+	// disable the client guard on a reactive host that no longer exposes its classifier.
+	if (legacyHostAdapter && !("servesToolCommandLine" in api.pi.BashTool.prototype)) return undefined;
 	// The public enabled list includes every mounted name. Reserve its superset:
 	// a false rejection is preferable to executing on the wrong machine. The
 	// host classifier supplies its own shell grammar and special commands.

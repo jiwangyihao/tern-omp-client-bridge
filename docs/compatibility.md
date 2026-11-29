@@ -16,11 +16,25 @@ The Tern 0.9.9 native UI cutover below is included in **0.5.0-beta.3**. Historic
 | --- | --- |
 | Bridge runtime | Bun **>=1.4.3** on the agent host and client; service startup rejects older versions. |
 | Native dependencies | OMP SDK packages pinned to **18.10.4** in `package.json` and `bun.lock`. |
-| Agent-host OMP | Verified with the pinned 18.10.4 SDK/CLI and the compiled **19.2.1** host. The extension resolves tool metadata, approval settings and UI through the active host. The 19 adapter uses the reactive composer, not the removed `CustomEditor` import. Other 19.x versions are not implied. |
+| Agent-host OMP | Pinned **18.10.4** SDK/CLI; compiled **19.2.1** and **19.3.0** on Linux x64. Adapters use the active host's SDK, not the client worker's dependencies. Other host versions are not verified. |
 | Tern | Exported window interfaces checked with **0.9.9**; earlier **0.8.4** evidence remains a historical baseline, not a cross-version guarantee. |
 | Python Eval | Locally installed SDK-supported Python interpreter; no automatic Python provisioning. |
 | SSH | Native `ssh` executable on the client; trusted host key and noninteractive authentication to the agent host. |
 | Package layout | Keep source modules, `src/runtime/worker.ts`, SDK assets, and platform-native dependencies together. This is not a standalone/single-file executable. |
+
+OMP 18 needs its native `CustomEditor` and semantic tool-renderer registry. Only
+that host loads the 18 adapter through its own extension loader. The 19 graph
+must not reference removed `pi-tui` subpaths, even from a conditional import or
+a type-only import declaration: the [19.3 loader](https://github.com/can1357/oh-my-pi/blob/v19.3.0/packages/coding-agent/src/extensibility/plugins/legacy-pi-compat.ts)
+rewrites the graph before the extension runs. Both verified 19 hosts retain
+the reactive composer, root `jsx` widget factory and [same-name tool render hooks](https://github.com/can1357/oh-my-pi/blob/v19.3.0/packages/coding-agent/src/ui/tools/legacy.ts).
+
+Tool parameters come from the active session: for example, 19.3 removes Bash's
+`cwd` parameter; use `cd` in the command there. The bridge does not re-add it.
+The host still owns approval decisions, including 19.3's optional approval
+query, and the Bash tool-command classifier. Client file calls cannot inherit
+agent-host file grants; a client Bash line reserved for host tools is blocked
+before native dispatch.
 
 Bun 1.3.14 on macOS was observed to hang awaiting `server.stop(true)` in a minimal
 native WebSocket server/client case after both close events. The same case

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CustomEditor } from "@oh-my-pi/pi-coding-agent";
 import { formatVisionMarker } from "@oh-my-pi/pi-tui/prompt/composer-attachments";
 import { imageAttachmentSource } from "@oh-my-pi/pi-tui/prompt/image-source";
 import { Settings, resetSettingsForTest } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -394,6 +395,11 @@ describe("automatic native GUI image paste", () => {
 		await writeFile(image, png);
 		return { root, image, native };
 	}
+
+	test("native-loaded replacement subclasses the active SDK editor", async () => {
+		const { native } = await automaticFixture();
+		expect(native.editor).toBeInstanceOf(CustomEditor);
+	});
 
 	test("legacy activation declines a textless draft with a pending native image", async () => {
 		const { image, native } = await automaticFixture(false);

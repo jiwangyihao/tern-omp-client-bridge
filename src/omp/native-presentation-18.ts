@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { CustomEditor, askToolRenderer, type ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { toolRenderers, type RenderResultContextOptions, type ToolRenderer } from "@oh-my-pi/pi-tui/tools";
 import { VERSION } from "@oh-my-pi/pi-utils";
 import { BridgeError, type ToolName } from "../protocol.ts";
+import type { LegacyHostAdapter, NativeEditMode } from "./host-adapter-contract.ts";
+import { installLegacyEditor } from "./legacy-attachment-editor.ts";
 
 const TOOL_NAMES: readonly ToolName[] = ["bash", "edit", "read", "write", "eval", "grep", "glob"];
 const HOOKS = ["describeCall", "describeResult"] as const;
 
 /** Only semantic hooks: adding ANSI hooks would change the existing terminal path. */
 export type NativePresentation = Required<Pick<ToolRenderer, typeof HOOKS[number]>> & Pick<ToolRenderer, "mergeCallAndResult">;
-export type NativeEditMode = InstanceType<ExtensionAPI["pi"]["EditTool"]>["mode"];
 
 /**
  * Use the active host's public renderer registry, never a package-local copy.
@@ -59,3 +60,9 @@ export function nativePresentations(api: Pick<ExtensionAPI, "pi">, editMode?: ()
 	}
 	return presentations;
 }
+
+// This is the legacy graph entry. The shared selector loads it through the
+// active host loader, and checks these singleton identities before using it.
+export const legacyHostAdapter = {
+	version: VERSION, CustomEditor, askToolRenderer, nativePresentations, installLegacyEditor,
+} satisfies LegacyHostAdapter;

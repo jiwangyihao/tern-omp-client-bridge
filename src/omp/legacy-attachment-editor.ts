@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { PasteOptions } from "@oh-my-pi/pi-tui";
-import { CustomEditor, extractImagePastePathsFromText } from "@oh-my-pi/pi-tui/prompt/custom-editor";
-import { resolveTextEdit, type NativeUiEvent } from "@oh-my-pi/pi-tui/native/node";
-import { BRACKETED_PASTE_START, BRACKETED_PASTE_END } from "@oh-my-pi/pi-tui/stdin-buffer";
-import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import { BRACKETED_PASTE_START, BRACKETED_PASTE_END, type PasteOptions, type NativeUiEvent } from "@oh-my-pi/pi-tui";
+import { CustomEditor, extractImagePastePathsFromText, type ExtensionUIContext } from "@oh-my-pi/pi-coding-agent";
+import { resolveTextEdit } from "@oh-my-pi/pi-tui/native/node";
 
 export function installLegacyEditor(setEditorComponent: ExtensionUIContext["setEditorComponent"]): void {
 	setEditorComponent((tui, theme) => {

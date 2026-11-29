@@ -12,7 +12,7 @@ import { installClientBridge } from "../../src/omp/extension.ts";
 test("agent-host tools survive a conversation boundary without a Client policy, while native denials remain enforced", async () => {
  const root = await mkdtemp(join(tmpdir(), "bridge-agent-local-"));
  const database = new Database(":memory:");
- const settings = await Settings.init({ cwd: root, agentDir: join(root, "agent"), inMemory: true, overrides: {
+ const settings = await Settings.loadIsolated({ cwd: root, agentDir: join(root, "agent"), inMemory: true, overrides: {
   "tools.approval": { read: "allow", write: "allow", bash: "allow", eval: "allow" },
   "bash.patterns": [{ match: "printf blocked*", approval: "deny" }],
   "eval.py": false, "eval.js": true, "eval.autoProvision": false,

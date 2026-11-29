@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import type * as LegacyEditor from "./legacy-attachment-editor.ts";
+import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent";
+import { legacyHostAdapter } from "./host-adapter.ts";
 
 /** OMP 19 owns one reactive composer; OMP 18 exposes an editor replacement factory instead. */
 export function hasReactiveComposer(ui: object): boolean {
@@ -22,9 +22,8 @@ export function prepareAttachmentEditor(ui: EditorUi): boolean {
 		return false;
 	}
 	try {
-		// The removed private TUI paths must not be resolved by a reactive host's extension loader.
-		const legacy: typeof LegacyEditor = require("./legacy-attachment-editor.ts");
-		legacy.installLegacyEditor(ui.setEditorComponent.bind(ui));
+		if (!legacyHostAdapter) throw new Error("Automatic image paste was not installed: this OMP host does not expose a compatible legacy editor ABI");
+		legacyHostAdapter.installLegacyEditor(ui.setEditorComponent.bind(ui));
 		return true;
 	} catch (error) {
 		ui.notify(`Client bridge: ${error instanceof Error ? error.message : String(error)}`, "error");

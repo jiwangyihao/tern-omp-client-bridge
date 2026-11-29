@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent";
 import * as hostTui from "@oh-my-pi/pi-tui";
-import type { NativeNode } from "@oh-my-pi/pi-tui/native/node";
+import type { NativeNode } from "@oh-my-pi/pi-tui";
 
 const DESTINATION_WIDGET_KEY = "client-bridge-destination";
 const aboveEditor = { placement: "aboveEditor" } as const;
@@ -23,8 +23,11 @@ export function setDestinationWidget(ui: WidgetHost, destinationId: string | und
 		// the role and href in Tern's dock tree even when the text node is hidden.
 		ui.setWidget(DESTINATION_WIDGET_KEY, () => {
 			const jsx: unknown = Reflect.get(hostTui, "jsx");
-			if (typeof jsx !== "function") throw new Error("Client bridge: OMP's reactive widget factory is unavailable");
-			return jsx("text", props);
+			const isUiNode: unknown = Reflect.get(hostTui, "isUiNode");
+			if (typeof jsx !== "function" || typeof isUiNode !== "function") throw new Error("Client bridge: OMP’s reactive widget factory is unavailable");
+			const node: unknown = jsx("text", props);
+			if (!isUiNode(node)) throw new Error("Client bridge: OMP’s widget factory did not return a native UI node");
+			return node;
 		}, aboveEditor);
 	} else {
 		const node: NativeNode = { k: "text", p: props };

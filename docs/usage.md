@@ -34,7 +34,7 @@ is observed and rate limiting is excluded. A successful HTTP response alone does
 not prove native panel creation; inspect `panel.block.result` and `panel.opened`.
 
 On OMP 18 the adapter subclasses `CustomEditor` and is installed only in an empty
-composer without pending attachments. OMP 19.2.1 keeps its own reactive composer:
+composer without pending attachments. OMP 19.2.1 and 19.3.0 keep their own reactive composer:
 focus it and paste a readable image path to insert a native image attachment.
 Replacing selected text in Tern is a literal edit, not a paste event. If a directed
 image paste falls back to text (for example, with a modal focused), the Bridge

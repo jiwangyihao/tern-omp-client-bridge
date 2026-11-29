@@ -18,11 +18,11 @@ function title(name: ToolName, args: unknown): string {
 }
 
 /**
- * In 19.2.1 TranscriptPresenter.#presentCard selects defaultPresenter for a
- * same-name override without hooks. With hooks, legacyPresenter calls the
- * host's registered presenter by name. Rows supply its terminal paint only:
- * legacyView retains that presenter's head and body for Tern. All seven
- * native presenters merge (ui/tools/{bash,edit,read,write,eval,grep,glob}).
+ * In the reactive ABI (19.2.1 and 19.3.0), TranscriptPresenter selects the
+ * generic presenter for a same-name override without hooks. With hooks,
+ * legacyPresenter uses the host presenter registered by name. Rows supply
+ * terminal paint only; legacyView retains the native head/body for Tern.
+ * All seven native presenters merge in both tags (ui/tools/{bash,edit,read,write,eval,grep,glob}).
  */
 export function reactivePresentation(name: ToolName) {
 	return {

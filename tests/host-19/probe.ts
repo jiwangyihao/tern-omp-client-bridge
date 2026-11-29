@@ -7,10 +7,42 @@ import { join } from "node:path";
 import { findScopedSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ExtensionAPI, ExtensionHandler, ToolCallEvent, ToolCallEventResult, ToolDefinition } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { loadLegacyPiModule } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat";
+import { VERSION } from "@oh-my-pi/pi-utils";
+
+function renderRows(view: unknown): string[] {
+	assert.ok(view && typeof view === "object" && "render" in view && typeof view.render === "function");
+	const rows: unknown = view.render(32);
+	assert.ok(Array.isArray(rows) && rows.every(row => typeof row === "string"), "expected terminal rows");
+	return rows;
+}
+
+// Exercise the registered hooks with the compiled host's theme and calling
+// convention. The host's private ui/tools registry is not an extension export.
+function verifyPresentation(name: string, tool: ToolDefinition, args: Record<string, unknown>, theme: unknown): void {
+	assert.ok(tool.renderCall && tool.renderResult, `${name}: missing reactive render hooks`);
+	assert.equal(Reflect.get(tool, "mergeCallAndResult"), true, `${name}: lost merged presentation`);
+	const text = "first\nsecond\nthird\nfourth\nfifth\nlast";
+	const result = { content: [{ type: "text", text }] };
+	for (const expanded of [false, true]) {
+		const options = { expanded, isPartial: false };
+		const call = renderRows(Reflect.apply(tool.renderCall, tool, [args, options, theme]));
+		const output = renderRows(Reflect.apply(tool.renderResult, tool, [result, options, theme, args]));
+		for (const rows of [call, output]) assert.ok(rows[0]?.includes("client_A"), `${name}: lost routed title`);
+		assert.ok(output.includes("first"), `${name}: lost result content`);
+		assert.equal(output.includes("last"), expanded, `${name}: ignored expansion state`);
+	}
+	if (name === "read") {
+		const archived = { ...result, details: { clientBridge: {}, mediaPath: "/device-only/fixture.png" } };
+		assert.equal(Reflect.apply(tool.renderResult, tool, [archived, { expanded: true }, theme, args]), text);
+		assert.equal(archived.details.mediaPath, "/device-only/fixture.png", "renderer changed saved history");
+	}
+}
 
 export default async function verifyActiveBridge(api: ExtensionAPI): Promise<void> {
 	const root = process.env.BRIDGE_ACCEPTANCE_ROOT;
 	assert.ok(root && root === process.cwd(), "probe requires its isolated working directory");
+	assert.equal(api.pi.VERSION, VERSION, "probe loaded a package-local SDK instead of the running host");
+	assert.equal(VERSION, process.env.BRIDGE_ACCEPTANCE_VERSION, "native host version does not match the verified release binary");
 	const tools = new Map<string, ToolDefinition>();
 	let gate: ExtensionHandler<ToolCallEvent, ToolCallEventResult> | undefined;
 	const loader = process.env.BRIDGE_ACCEPTANCE_LOADER ?? join(root, "agent/extensions/tern-omp-client-bridge/index.ts");
@@ -39,6 +71,7 @@ export default async function verifyActiveBridge(api: ExtensionAPI): Promise<voi
 			assert.equal(ctx.hasUI, true);
 			assert.ok(ctx.ui.supportsEditor);
 			assert.ok(findScopedSettings(ctx.cwd), "missing native session Settings");
+			let bashCwd: boolean | undefined;
 			const path = "client:///fixture";
 			const inputs: Record<string, Record<string, unknown>> = {
 				eval: { language: "js", code: "1" }, bash: { command: "printf fixture" }, read: { path },
@@ -56,9 +89,13 @@ export default async function verifyActiveBridge(api: ExtensionAPI): Promise<voi
 				assert.ok(schema.allows({ ...client, clientId: "client_A" }), `${name}: named client rejected`);
 				assert.ok(!schema.allows({ ...client, clientId: "not an id" }), `${name}: invalid clientId accepted`);
 				if (execution) assert.ok(!schema.allows({ ...input, target: "device" }), `${name}: invalid target accepted`);
-				assert.equal(typeof tool.renderCall, "function", `${name}: missing OMP 19 call renderer`);
-				assert.equal(typeof tool.renderResult, "function", `${name}: missing OMP 19 result renderer`);
-				assert.ok("mergeCallAndResult" in tool && tool.mergeCallAndResult === true, `${name}: lost native merged presentation`);
+				if (name === "bash") {
+					const properties = schema.toJsonSchema().properties;
+					assert.ok(properties && typeof properties === "object", "registered Bash schema has no object properties");
+					bashCwd = Object.hasOwn(properties, "cwd");
+					assert.equal(bashCwd, VERSION === "19.2.1", "Bash cwd field does not match this official release");
+				}
+				verifyPresentation(name, tool, { ...client, clientId: "client_A" }, ctx.ui.theme);
 			}
 			// Exercise the registered decision and its cache keys without reading
 			// a file, answering an approval, or creating a remembered grant.
@@ -71,17 +108,23 @@ export default async function verifyActiveBridge(api: ExtensionAPI): Promise<voi
 			const decision = read.approval(onClient);
 			assert.ok(typeof decision === "object" && decision.tier === "read" && decision.policy === "prompt",
 				"cached approval mode must prompt for a client read without a host grant");
+			assert.deepEqual(Reflect.apply(read.approval, read, [onClient, undefined, { prompts: false }]), decision,
+				"tier-only query bypassed the client file approval boundary");
 			const approval = tools.get("bash")?.approval;
 			assert.ok(typeof approval === "function");
 			const denied = approval({ command: "bridge-policy-probe fixture" });
 			assert.ok(typeof denied === "object" && denied.policy === "deny" && denied.reason?.includes("bridge-policy-probe"), "scoped host Bash deny was lost");
+			assert.deepEqual(Reflect.apply(approval, tools.get("bash"), [{ command: "bridge-policy-probe fixture" }, undefined, { prompts: false }]), denied,
+				"tier-only query bypassed the scoped Bash deny");
 			assert.ok(gate, "missing pre-dispatch gate");
 			const decide = (command: string, target: string) => gate!({ type: "tool_call", toolName: "bash", toolCallId: "route-probe", input: { command, target } }, ctx);
 			assert.equal((await decide("grep --help", "client"))?.block, true, "client tool-command line could run on the host");
 			assert.equal((await decide("resolve --help", "client"))?.block, true, "client special command could run on the host");
 			assert.equal((await decide("grep --help", "agent"))?.block, undefined, "agent command was incorrectly blocked");
 			assert.equal((await decide("printf fixture", "client"))?.block, undefined, "ordinary client shell command was incorrectly blocked");
-			writeFileSync(join(root, "activation.json"), JSON.stringify({ tools: [...tools.keys()].sort(), scopedDeny: true, clientBashGuard: true }), { flag: "wx" });
+			writeFileSync(join(root, "activation.json"), JSON.stringify({ hostVersion: api.pi.VERSION, sdkVersion: VERSION,
+				tools: [...tools.keys()].sort(), renderHooks: true, bashCwd,
+				scopedDeny: true, clientBashGuard: true }), { flag: "wx" });
 		} catch (error) {
 			writeFileSync(join(root, "activation.json"), JSON.stringify({ error: String(error) }), { flag: "wx" });
 		}

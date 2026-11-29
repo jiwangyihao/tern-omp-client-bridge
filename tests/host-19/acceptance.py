@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
-"""python3 tests/host-19/acceptance.py /absolute/path/to/official/omp [--installed-loader /path/to/index.ts]
+"""python3 tests/host-19/acceptance.py /absolute/path/to/official/omp
+   [--installed-loader /path/to/index.ts --installed-state-dir /pinned/state/directory]
 
 Requires Bun 1.4.3 and the repo's frozen dependencies. Real installer, unbound
 loopback broker, compiled host, PTY and TSP frames; not a physical Tern UI.
 No user config, clipboard, model prompt, tool execution, or approval response.
-Installed-loader mode observes a new session and local PNG paste only; it does not bind a client or send to the deployed broker.
+Installed-loader mode requires Linux bubblewrap: the real entry, fixture broker
+and transfer client run in one private network namespace. Only the fixture's
+server.json masks the pinned endpoint; deployed files remain read-only and unchanged.
 """
 import argparse
 import base64
@@ -28,10 +31,14 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 CLI = str(REPO / 'src/cli.ts')
 PROBE = str(Path(__file__).with_name('probe.ts').resolve())
-# Official https://github.com/can1357/oh-my-pi/releases/tag/v19.2.1 assets.
+# Pinned independently against the official release checksum assets:
+# https://github.com/can1357/oh-my-pi/releases/download/v19.2.1/SHA256SUMS.txt
+# https://github.com/can1357/oh-my-pi/releases/download/v19.3.0/SHA256SUMS.txt
 SHA256 = {
-    'e8b937f9bf023baa147bdd300ad5421af0a6ef8b1f350c47a9a93d5fca94feca',  # linux-x64
-    '43943119837612b2da72250ab7efe22ff8ca239eabebd4f702f34e3a144fdd3d',  # darwin-arm64
+    'e8b937f9bf023baa147bdd300ad5421af0a6ef8b1f350c47a9a93d5fca94feca': ('19.2.1', 'omp-linux-x64'),
+    '43943119837612b2da72250ab7efe22ff8ca239eabebd4f702f34e3a144fdd3d': ('19.2.1', 'omp-darwin-arm64'),
+    '426c08121237d300912ae86359bc3d5c56feb52e0b8b2159d7ec782468faed96': ('19.3.0', 'omp-linux-x64'),
+    '4272ebfb50198999c5dce3789f431d680d7be53ca782abe3d08da8e186366d83': ('19.3.0', 'omp-darwin-arm64'),
 }
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfuoAAAAASUVORK5CYII=')
 BLOB = hashlib.sha256(PNG).hexdigest()
@@ -193,8 +200,8 @@ def exercise(root, env):
             pane.paste(draft)
             pane.wait('ordinary paste', lambda: pane.editor.get('text') == draft)
             pane.edit(7, 13, str(image))
-            # TSP edit is an authoritative literal replacement in 19.2.1: not a
-            # paste event. Do not reinterpret it, attach twice, or eat selection.
+            # A TSP edit is an authoritative literal replacement, not a paste
+            # event, in both hosts. Do not attach twice or eat the selection.
             literal = f'before {image} after'
             pane.wait('literal selected-text edit', lambda: pane.editor.get('text') == literal)
             if any(d.get('blob') for d in pane.editor.get('decor') or []):
@@ -209,12 +216,6 @@ def exercise(root, env):
             first = pane.editor['text']
             if not first.startswith(f'before {image}') or not first.endswith(' after'):
                 raise AssertionError(f'image paste lost existing draft: {first!r}')
-            if 'BRIDGE_ACCEPTANCE_LOADER' in env:
-                if pane.locator() != destination:
-                    raise AssertionError('native paste unexpectedly rotated the unsent draft')
-                print(f"Installed loader {env['BRIDGE_ACCEPTANCE_LOADER']}: {json.loads((root / 'activation.json').read_text())}; "
-                      'native locator, literal selected text, one verified unsent PNG; no client binding or transfer')
-                return
             ordinary = root / 'ordinary.txt'
             ordinary.write_bytes(b'Private synthetic transfer fixture.\n')
             sender = subprocess.Popen(['bun', str(Path(PROBE).with_name('transfer.ts')), destination.split('://', 1)[1]],
@@ -239,7 +240,9 @@ def exercise(root, env):
                 raise AssertionError('ordinary file bytes/path/reminder or existing draft missing after mixed upload')
             if pane.locator() != destination:
                 raise AssertionError('unsent draft destination unexpectedly rotated')
-            print(f"OMP 19.2.1: {json.loads((root / 'activation.json').read_text())}; "
+            report = json.loads((root / 'activation.json').read_text())
+            mode = f"installed loader {env['BRIDGE_ACCEPTANCE_LOADER']}" if 'BRIDGE_ACCEPTANCE_LOADER' in env else 'fresh install'
+            print(f"OMP {report['hostVersion']} ({mode}; {env['BRIDGE_ACCEPTANCE_ASSET']}; sha256 {env['BRIDGE_ACCEPTANCE_SHA256']}): {report}; "
                   'native locator, ordinary paste, literal selection edit, PNG path paste and directed mixed transfer; two unsent attachments')
         finally:
             if child.poll() is None:
@@ -255,13 +258,62 @@ def exercise(root, env):
             os.close(slave)
 
 
-def main(binary, installed_loader):
+def validate_installed_loader(loader, state_dir):
+    # Accept the installer's literal state-dir contract, never rewrite its source
+    # or infer mounts from unrelated paths. Network isolation is required even
+    # for an unpinned entry, whose default state uses our private environment.
+    source = loader.read_text()
+    if not source.startswith('// Installed by tern-omp-bridge install-omp; SPDX-License-Identifier: MPL-2.0\n'):
+        raise ValueError('installed-loader mode requires the real install-omp generated entry')
+    pins = re.findall(r'\bstateDir\s*:\s*("(?:[^"\\]|\\.)*")', source)
+    if len(re.findall(r'\bstateDir\b', source)) != len(pins):
+        raise ValueError('installed loader has a nonliteral stateDir; refusing to guess an endpoint mount')
+    if pins:
+        if state_dir is None or any(Path(json.loads(pin)).resolve() != state_dir for pin in pins):
+            raise ValueError('installed loader pins a state directory; supply its exact --installed-state-dir')
+        endpoint = state_dir / 'server.json'
+        if endpoint.is_symlink() or not endpoint.is_file():
+            raise ValueError('installed state must contain a regular, non-symlink server.json for the private mount')
+    elif state_dir is not None:
+        raise ValueError('--installed-state-dir does not match a literal stateDir in this installed loader')
+
+
+def run_fixture(root, env, installed_state_dir=None):
+    broker = subprocess.Popen([env['BRIDGE_ACCEPTANCE_BUN'], CLI, 'server', '--state-dir', str(root / 'bridge')],
+                              cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        if not select.select([broker.stdout], [], [], 20)[0] or json.loads(broker.stdout.readline())['kind'] != 'broker-ready':
+            raise RuntimeError('isolated broker did not become ready')
+        if installed_state_dir is not None:
+            # The broker publishes its endpoint by rename. Fill the already-mounted
+            # fixture inode through its private path, never the deployment path.
+            mask = root / 'pinned-server.json'
+            if not mask.samefile(installed_state_dir / 'server.json'):
+                raise RuntimeError('deployed endpoint is not masked; refusing to activate')
+            mask.write_bytes((root / 'bridge/server.json').read_bytes())
+        exercise(root, env)
+    finally:
+        broker.stdin.close()  # Native bridge service shutdown contract.
+        try:
+            broker.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            broker.kill()
+            broker.wait()
+        broker.stdout.close()
+
+
+def main(binary, installed_loader, installed_state_dir):
     with binary.open('rb') as stream:
         sha = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             sha.update(chunk)
-    if sha.hexdigest() not in SHA256:
-        raise ValueError('expected official 19.2.1 omp-linux-x64 or omp-darwin-arm64; refusing to launch')
+    digest = sha.hexdigest()
+    release = SHA256.get(digest)
+    if release is None:
+        raise ValueError('expected a checksum-pinned official 19.2.1/19.3.0 omp-linux-x64 or omp-darwin-arm64; refusing to launch')
+    version, asset = release
+    if installed_loader is not None:
+        validate_installed_loader(installed_loader, installed_state_dir)
     bun = shutil.which('bun')
     if not bun:
         raise ValueError('Bun 1.4.3 required on PATH')
@@ -276,6 +328,8 @@ def main(binary, installed_loader):
                'TMPDIR': str(root / 'tmp'), 'PI_CODING_AGENT_DIR': str(root / 'agent'), 'TERM': 'xterm-256color',
                'TERM_PROGRAM': 'tern', 'LANG': 'en_US.UTF-8', 'OMP_SKIP_SETUP': '1', 'OTEL_SDK_DISABLED': 'true',
                'TERN_OMP_BRIDGE_HOME': str(root / 'bridge'), 'BRIDGE_ACCEPTANCE_ROOT': str(root),
+               'BRIDGE_ACCEPTANCE_VERSION': version, 'BRIDGE_ACCEPTANCE_SHA256': digest,
+               'BRIDGE_ACCEPTANCE_ASSET': asset, 'BRIDGE_ACCEPTANCE_BUN': str(root / 'bin/bun'),
                'OPENAI_API_KEY': 'synthetic-not-used', 'SSH_TTY': '/dev/fixture-no-local-clipboard',
                'HTTP_PROXY': 'http://127.0.0.1:1', 'HTTPS_PROXY': 'http://127.0.0.1:1', 'NO_PROXY': 'localhost,127.0.0.1'}
         (root / 'agent/config.yml').write_text('bash:\n  patterns:\n    - match: "bridge-policy-probe *"\n      approval: deny\n'
@@ -283,30 +337,52 @@ def main(binary, installed_loader):
                                                 'composer:\n  predictions: false\nimages:\n  autoResize: false\n')
         (root / 'agent/models.yml').write_text('providers:\n  openai:\n    baseUrl: http://127.0.0.1:1/v1\n')
         if installed_loader is not None:
+            bwrap = shutil.which('bwrap') if sys.platform == 'linux' else None
+            if bwrap is None:
+                raise ValueError('installed-loader mode requires Linux bubblewrap; refusing an unisolated launch')
             env['BRIDGE_ACCEPTANCE_LOADER'] = str(installed_loader)
-            exercise(root, env)
+            env['BRIDGE_ACCEPTANCE_PARENT_NETNS'] = os.readlink('/proc/self/ns/net')
+            # One namespace for all three processes. Do not require a nested
+            # mount namespace after bubblewrap has dropped its privileges.
+            command = [bwrap, '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
+                       '--ro-bind', '/', '/', '--bind', str(root), str(root), '--proc', '/proc', '--dev', '/dev']
+            if installed_state_dir is not None:
+                mask = root / 'pinned-server.json'
+                mask.touch(mode=0o600, exist_ok=False)
+                command += ['--ro-bind', str(mask), str(installed_state_dir / 'server.json')]
+            command += ['--chdir', str(root), '--die-with-parent', '--', sys.executable, str(Path(__file__).resolve()),
+                        str(binary), '--installed-loader', str(installed_loader), '--_isolated']
+            if installed_state_dir is not None:
+                command += ['--installed-state-dir', str(installed_state_dir)]
+            subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL, check=True, timeout=120)
             return
         subprocess.run([bun, CLI, 'install-omp', '--target', str(root / 'agent'), '--state-dir', str(root / 'bridge')],
                        env=env, cwd=root, stdin=subprocess.DEVNULL, check=True, timeout=60)
-        broker = subprocess.Popen([bun, CLI, 'server', '--state-dir', str(root / 'bridge')], cwd=root, env=env,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        try:
-            if not select.select([broker.stdout], [], [], 20)[0] or json.loads(broker.stdout.readline())['kind'] != 'broker-ready':
-                raise RuntimeError('isolated broker did not become ready')
-            exercise(root, env)
-        finally:
-            broker.stdin.close()  # Native bridge service shutdown contract.
-            try:
-                broker.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                broker.kill()
-                broker.wait()
-            broker.stdout.close()
+        run_fixture(root, env)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('--installed-loader', type=Path)
+    parser.add_argument('--installed-state-dir', type=Path, help='exact literal stateDir pinned by the installed loader; only server.json is masked')
+    parser.add_argument('--_isolated', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
-    main(args.binary.resolve(strict=True), args.installed_loader.resolve(strict=True) if args.installed_loader else None)
+    binary = args.binary.resolve(strict=True)
+    loader = args.installed_loader.resolve(strict=True) if args.installed_loader else None
+    state_dir = args.installed_state_dir.resolve(strict=True) if args.installed_state_dir else None
+    if state_dir is not None and loader is None:
+        parser.error('--installed-state-dir requires --installed-loader')
+    if args._isolated:
+        env = dict(os.environ)
+        root = Path(env['BRIDGE_ACCEPTANCE_ROOT']).resolve(strict=True)
+        parent_netns = env.get('BRIDGE_ACCEPTANCE_PARENT_NETNS')
+        if (loader is None or root != Path.cwd() or not parent_netns
+                or parent_netns == os.readlink('/proc/self/ns/net')
+                or env.get('BRIDGE_ACCEPTANCE_LOADER') != str(loader)
+                or env.get('BRIDGE_ACCEPTANCE_SHA256') not in SHA256):
+            raise ValueError('installed acceptance is not in its private network namespace; refusing to activate')
+        validate_installed_loader(loader, state_dir)
+        run_fixture(root, env, state_dir)
+    else:
+        main(binary, loader, state_dir)
