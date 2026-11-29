@@ -20,7 +20,7 @@ The broader original specification remains open for platform/GUI acceptance;
 the limited Windows setup-sidebar check below does not establish three physical
 clients, complete remote Windows GUI behavior, or attached-device ADB acceptance.
 
-## OMP 19.3.0：三端宿主回归（未发布）
+## v0.6.3：OMP 19.3.0 扩展加载与三端宿主回归
 
 - 在 Bun 1.4.3 下运行 `bun install --frozen-lockfile`、`bun run typecheck` 和 `bun test`。测试保留 18.10.4 SDK/CLI，不用工作区依赖冒充编译宿主。
 - 对官方 `19.2.1` 和 `19.3.0` 的 `omp` 可执行文件各运行一次 `python3 tests/host-19/acceptance.py /absolute/path/to/omp`。驱动先校验发布文件摘要，再通过真实安装器、宿主和独立 Broker 验证七个覆盖、会话审批、原生草稿定位与未发送的混合附件。

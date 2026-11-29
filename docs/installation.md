@@ -1,10 +1,10 @@
 # 安装指南
 
-本文面向安装或升级到 `v0.6.2` 的用户。首次安装先下载并校验发行包，通过 Tern 原生安装器安装本机插件，再在 **OMP → Start / repair Bridge** 中授权初始化。已经初始化的安装在插件重载后自动维护本机客户端，不需要每次重新运行完整 Setup。此路径不需要全局安装 Bun，也不依赖已发布的 npm 全局包。
+本文面向安装或升级到 `v0.6.3` 的用户。首次安装先下载并校验发行包，通过 Tern 原生安装器安装本机插件，再在 **OMP → Start / repair Bridge** 中授权初始化。已经初始化的安装在插件重载后自动维护本机客户端，不需要每次重新运行完整 Setup。此路径不需要全局安装 Bun，也不依赖已发布的 npm 全局包。
 
-`v0.6.2` 修复远端 OMP `19.2.1` 无法加载 Bridge 扩展的问题。若两端已使用协议 3，只需在 Agent 主机上更新扩展并新开 OMP 会话即可使用此修复，无需重启共享 Broker；仅更新本机 Tern 插件不会替换远端 loader。从 `0.5.x` 跨协议升级仍须按[升级与回退](#升级与回退)操作。已验证的宿主和附件行为见[验证记录](verification.md)与[兼容性说明](compatibility.md)。
+`v0.6.3` 修复 OMP `19.3.0` 无法加载远端扩展的问题，保留 `18.10.4` 与 `19.2.1` 兼容。若两端已使用协议 3，只需在 Agent 主机上更新扩展并新开 OMP 会话，无需重启共享 Broker 或重新绑定；仅更新本机 Tern 插件不会替换远端 loader。从 `0.5.x` 跨协议升级仍须按[升级与回退](#升级与回退)操作。已验证范围见[验证记录](verification.md)与[兼容性说明](compatibility.md)。
 
-OMP `19.3.0` 不能加载已发布的 `v0.6.2` 扩展。使用本分支修复时，在 Agent 主机上从保留的修复包运行 `bun src/cli.ts install-omp --target <原 Agent 目录> --state-dir <原 Broker 状态目录>`；确保 PATH 上的 `omp` 是目标宿主。安装器先用该宿主核验候选入口，再原子替换。请保留旧包和入口备份；同协议升级不需要重新运行 Setup、重新绑定或重启服务。
+仅修复宿主时，在 Agent 主机上从长期保留、已校验的 `v0.6.3` 包根目录执行 `bun src/cli.ts install-omp --target "$agent_dir" --state-dir "$bridge_state_dir"`。两个变量须设为现有 Agent 目录和 Broker 状态目录的绝对路径，PATH 上的 `omp` 须为目标宿主。安装器先用该宿主核验候选入口，再原子替换。保留旧包和入口备份；不需要运行完整 Setup。
 
 > **注意（Beta.3 新增 UI 与依赖调整）**：本版本已经重构了原生界面与路由机制，包括支持原生的 `exact-pane` 画中画（PiP）浮动与焦点夺取（使用终端 cell 单位提示尺寸，由原生框架约束）、使用原生控件（输入、下拉框、状态指示器等）重写 Setup/Bridge 界面并移除了 Bridge 的 CSS（Setup 仅保留根节点边距样式及地址溢出换行）。同时，完全废弃了 `--tern-pane-socket` 路由方式，在升级合并安装时会自动移除旧有 socket 字段配置（但保留 `ternExecutable` 及自定义 `controlFile`）。新的原生 UI 功能要求 Tern 版本 `>=0.9.9`。
 
@@ -46,12 +46,12 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no -o StrictHostKeyChecking=yes bridge-a
 
 ## 2. 下载并校验发行包
 
-打开 [`v0.6.2` 发行页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.2)，在 **Assets** 中选择对应附件，并下载同页的 `SHA256SUMS`。
+打开 [`v0.6.3` 发行页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.3)，在 **Assets** 中选择对应附件，并下载同页的 `SHA256SUMS`。
 
 | 建议使用环境 | 附件 |
 | --- | --- |
-| macOS / Linux | `tern-omp-client-bridge-v0.6.2.tar.gz` |
-| Windows PowerShell | `tern-omp-client-bridge-v0.6.2.zip` |
+| macOS / Linux | `tern-omp-client-bridge-v0.6.3.tar.gz` |
+| Windows PowerShell | `tern-omp-client-bridge-v0.6.3.zip` |
 
 两种压缩包包含相同的源码保留型包结构，没有捆绑 `node_modules`、凭据或原生可执行文件。本指南使用上述发行附件，不使用 GitHub 自动生成的 **Source code** 压缩包。校验和用于核对下载内容，不能替代对发行来源的信任。
 
@@ -60,7 +60,7 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no -o StrictHostKeyChecking=yes bridge-a
 在一个新的下载目录中执行，避免覆盖已有的解压目录。
 
 ```sh
-version=v0.6.2
+version=v0.6.3
 package="tern-omp-client-bridge-$version"
 archive="$package.tar.gz"
 base="https://github.com/jiwangyihao/tern-omp-client-bridge/releases/download/$version"
@@ -95,7 +95,7 @@ tern plugin install "$(pwd)/$package"
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$Version = 'v0.6.2'
+$Version = 'v0.6.3'
 $Package = "tern-omp-client-bridge-$Version"
 $Archive = "$Package.zip"
 $Base = "https://github.com/jiwangyihao/tern-omp-client-bridge/releases/download/$Version"
@@ -117,11 +117,11 @@ tern plugin install $PackageRoot
 
 ### 确认包根目录与已有安装
 
-解压后应只有一个顶层目录 `tern-omp-client-bridge-v0.6.2`。传给 `tern plugin install` 的必须是这个目录的绝对路径，根目录内应有 `plugin.toml`、`package.json`、`bun.lock`、`tsconfig.json`、`README.md`、`LICENSE`，以及 `src/`、`scripts/`、`tern/`、`docs/`。不要只安装其中的 `tern/`，也不要向安装器传入压缩文件路径。
+解压后应只有一个顶层目录 `tern-omp-client-bridge-v0.6.3`。传给 `tern plugin install` 的必须是这个目录的绝对路径，根目录内应有 `plugin.toml`、`package.json`、`bun.lock`、`tsconfig.json`、`README.md`、`LICENSE`，以及 `src/`、`scripts/`、`tern/`、`docs/`。不要只安装其中的 `tern/`，也不要向安装器传入压缩文件路径。
 
 原生 `tern plugin install` 会复制插件并重载插件列表。从未初始化的安装仍需首次授权；已有有效授权或可验证旧安装的窗口会自动准备本机运行包、恢复或更新客户端，不会因此重装远端或重启共享 broker。
 
-- **已有安装副本**时，先确认 `tern plugin dir` 和 `tern plugin list` 指向预期 profile，再给原安装命令追加 `--force`。例如 `tern plugin install "/absolute/path/to/tern-omp-client-bridge-v0.6.2" --force`。
+- **已有安装副本**时，先确认 `tern plugin dir` 和 `tern plugin list` 指向预期 profile，再给原安装命令追加 `--force`。例如 `tern plugin install "/absolute/path/to/tern-omp-client-bridge-v0.6.3" --force`。
 - **已有 linked package** 时，`--force` 不会覆盖链接。若确定切换为发行包副本，先执行 `tern plugin unlink omp-client-bridge`，再安装解压目录；保留原链接指向的源码目录。不要直接删除 `.path` 文件或对未知目录递归删除。
 - 多 profile 或隔离配置必须与实际使用的 Tern daemon 一致。新 profile 需要单独完成正常登录与首次设置，不能复制其他 profile 的凭据。
 
