@@ -20,9 +20,11 @@ The broader original specification remains open for platform/GUI acceptance;
 the limited Windows setup-sidebar check below does not establish three physical
 clients, complete remote Windows GUI behavior, or attached-device ADB acceptance.
 
-## 未发布：Tern CLI 管理 OMP 会话绑定
+## v0.6.4：Tern CLI 管理 OMP 会话绑定
 
-使用 Bun 1.4.3，在本分支安装冻结依赖后运行：
+**变更**：新增 `tern-omp-bridge binding`。窗口只提供目标 pane 和草稿定位符；客户端仍以已签名的设备身份按 revision 提交变更，多个查看者与原生 UI 共享结果。协议仍为 3，既有在途执行不迁移。
+
+使用 Bun 1.4.3，在发行标签的源码检出中安装冻结依赖后运行（下载的运行包不含测试目录）：
 
 ```sh
 bun run typecheck

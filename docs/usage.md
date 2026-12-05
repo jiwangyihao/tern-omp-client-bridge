@@ -439,9 +439,9 @@ background results, snapshots and process handles keep their original owner.
 Do not pass a handle obtained on A with B's `clientId`. Membership changes
 do not copy kernels, cookies, shell state or handles across devices.
 
-### Bind from the Tern command line (feature branch)
+### Bind from the Tern command line
 
-Run `tern-omp-bridge binding` **on the paired client device where the Tern window runs**. The window plugin and the CLI must include this feature. If the package binary is not on `PATH`, use the package's Bun ≥1.4.3 and `bun /absolute/path/to/the/package/src/cli.ts binding …` instead. No broker upgrade, restart, new pairing, model invocation or UI click is required. A shared SSH shell on the agent host is not a substitute for the initiating viewer.
+Run `tern-omp-bridge binding` **on the paired client device where the Tern window runs**. Install the v0.6.4 window plugin and use the CLI from the same release. If the package binary is not on `PATH`, use Bun ≥1.4.3 and `bun /absolute/path/to/the/package/src/cli.ts binding …` from a dependency-complete copy. No broker upgrade, restart, new pairing, model invocation or UI click is required. A shared SSH shell on the agent host is not a substitute for the initiating viewer.
 
 ```sh
 tern-omp-bridge binding sessions                 # OMP conversation IDs and pane IDs in this window
@@ -462,7 +462,7 @@ tern-omp-bridge binding status --pane "$pane" --session "$omp_session" --json
 - The CLI reads the local plugin's saved `ternExecutable` and `controlFile`. `--plugin-data ABS_PATH` selects a different local plugin-data directory, **not** a broker state directory; `--tern-executable ABS_PATH` selects a different native CLI. `--json` emits an array for `sessions` or one report for other verbs: `pane`, `sessionId`, the originating `device`, `binding` (including revision and last change/actor), and `devices`. Errors exit nonzero.
 - Commands operate on the draft resolved for this invocation, not whichever tab is active later. A concurrent change can reject a stale revision. A lost mutation receipt is **unconfirmed**, even when a later snapshot happens to contain the requested members. Inspect `binding status --session …`; the CLI does not submit it again. All viewers' normal menu and hover card follow the same broker updates.
 
-**Why a Bridge command?** In Tern 0.9.42, `tern plugin` manages packages and `tern ctl plugins run` runs an action with no business arguments or result (`tern docs reference/cli`, `tern docs guides/commands`). The Bridge command uses real `tern ctl` for window-scoped discovery, then the paired client's existing authenticated UI protocol for the operation and its receipt. It does not install a `tern` shim, simulate clicks or grant Carly a binding tool. This feature is not in the v0.6.3 release assets.
+**Why a Bridge command?** In Tern 0.9.42, `tern plugin` manages packages and `tern ctl plugins run` runs an action with no business arguments or result (`tern docs reference/cli`, `tern docs guides/commands`). The Bridge command uses real `tern ctl` for window-scoped discovery, then the paired client's existing authenticated UI protocol for the operation and its receipt. It does not install a `tern` shim, simulate clicks or grant Carly a binding tool.
 
 ## Existing tools, not a second tool family
 
