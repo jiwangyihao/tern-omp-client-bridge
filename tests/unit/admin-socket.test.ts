@@ -29,6 +29,8 @@ const setRequest: AdminRequest = {
 function reply(input: AdminRequest): AdminReply {
 	if (input.op === "sessions") return { op: input.op, sessions: [{ sessionId: snapshot.sessionId, panes: snapshot.panes }] };
 	if (input.op === "list") return { op: input.op, devices: snapshot.devices };
+	if (input.op === "client.context.close") return { op: input.op, ok: true };
+	if (input.op === "client.execute") return { op: input.op, device: { id: "device-a", name: "Device A", platform: "linux", arch: "x64" }, result: { content: [{ type: "text", text: "ok" }] } };
 	return { op: input.op, snapshot };
 }
 function request(root: string, input: AdminRequest = { op: "sessions" }, signal = AbortSignal.timeout(2000)): Promise<AdminReply> {

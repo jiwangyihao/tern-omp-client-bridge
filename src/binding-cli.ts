@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { runAdminBinding } from "./binding-admin.ts";
 import { runBinding, type BindingQuery, type BindingReport, type BindingTarget, type BindingVerb } from "./binding-command.ts";
-import { ServerPaneIdSchema, type AdminReply } from "./admin-protocol.ts";
+import { ServerPaneIdSchema, type BindingAdminReply } from "./admin-protocol.ts";
 import { hasAdminSocket } from "./admin-socket.ts";
 import { defaultStateDir, parseEndpoint, protectPrivatePath, type Endpoint } from "./config.ts";
 import { BridgeError, type BindingState, type DeviceStatus } from "./protocol.ts";
@@ -405,7 +405,7 @@ function bindingSummary(binding: BindingState, devices: readonly DeviceStatus[])
 	return lines;
 }
 
-export function formatAdminBindingReply(json: boolean, reply: AdminReply): string {
+export function formatAdminBindingReply(json: boolean, reply: BindingAdminReply): string {
 	const text = bindingTerminalText;
 	if (reply.op === "sessions") {
 		const sessions = reply.sessions.map(session => ({ sessionId: session.sessionId, panes: session.panes }));

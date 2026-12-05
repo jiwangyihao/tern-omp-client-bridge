@@ -4,14 +4,19 @@ import { chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirS
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 import { z } from "zod";
-import { AdminReplySchema, AdminRequestSchema, type AdminReply, type AdminRequest } from "./admin-protocol.ts";
+import { AdminReplySchema, AdminRequestSchema, MAX_ADMIN_EXEC_TIMEOUT_MS, type AdminReply, type AdminRequest } from "./admin-protocol.ts";
 import { BridgeError } from "./protocol.ts";
 
 const BASENAME = "admin.sock";
 const MAX_PATH_BYTES = 107; // Linux sockaddr_un.sun_path, excluding the terminating NUL.
 const MAX_REQUEST_BYTES = 64 * 1024;
+const MAX_CLIENT_REQUEST_BYTES = 8 * 1024 * 1024;
 const MAX_REPLY_BYTES = 256 * 1024;
+const MAX_CLIENT_REPLY_BYTES = 16 * 1024 * 1024;
 const DEADLINE_MS = 10_000;
+const CONTEXT_CLOSE_DEADLINE_MS = 20_000;
+const DEFAULT_CLIENT_EXEC_TIMEOUT_MS = 300_000;
+const CLIENT_EXEC_DEADLINE_SLACK_MS = 30_000;
 const MAX_CONNECTIONS = 64;
 const DIRECTORY_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const O_PATH = 0x200000; // Linux O_PATH: pin a socket inode without opening it as a regular file.
@@ -22,6 +27,21 @@ const EnvelopeSchema = z.discriminatedUnion("ok", [
 	z.object({ ok: z.literal(false), error: z.object({ code: z.string().regex(ERROR_CODE), message: z.string().min(1).max(512).refine(value => !UNSAFE_TEXT.test(value)) }).strict() }).strict(),
 ]);
 type Envelope = z.infer<typeof EnvelopeSchema>;
+
+function maxRequestBytes(op: AdminRequest["op"]): number {
+	return op === "client.execute" ? MAX_CLIENT_REQUEST_BYTES : MAX_REQUEST_BYTES;
+}
+
+function maxReplyBytes(op: AdminRequest["op"]): number {
+	return op === "client.execute" ? MAX_CLIENT_REPLY_BYTES : MAX_REPLY_BYTES;
+}
+
+function requestDeadlineMs(request: AdminRequest): number {
+	if (request.op === "client.context.close") return CONTEXT_CLOSE_DEADLINE_MS;
+	if (request.op !== "client.execute") return DEADLINE_MS;
+	if (request.timeoutMs === 0) return MAX_ADMIN_EXEC_TIMEOUT_MS;
+	return Math.min(MAX_ADMIN_EXEC_TIMEOUT_MS, Math.max(DEADLINE_MS, (request.timeoutMs ?? DEFAULT_CLIENT_EXEC_TIMEOUT_MS) + CLIENT_EXEC_DEADLINE_SLACK_MS));
+}
 
 function unsupported(): BridgeError { return new BridgeError("UNSUPPORTED_PLATFORM", "Local server administration requires a Linux filesystem Unix socket."); }
 function unsafe(): BridgeError { return new BridgeError("ADMIN_PATH_UNSAFE", "Local administration requires a real, owner-only 0700 state directory and an owned 0600 Unix socket; unsafe paths are not followed or repaired."); }
@@ -129,25 +149,40 @@ function handlerFailure(error: unknown, mutating: boolean): Envelope {
 	return errorEnvelope(mutating ? unknownOutcome() : new BridgeError("ADMIN_FAILED", "Local administration request failed."));
 }
 
-function serve(socket: Socket, handle: (input: AdminRequest) => AdminReply, peers: Set<Socket>): void {
+export type AdminHandler = (input: AdminRequest, signal: AbortSignal) => AdminReply | Promise<AdminReply>;
+
+function serve(socket: Socket, handle: AdminHandler, peers: Set<Socket>): void {
 	if (peers.size >= MAX_CONNECTIONS) { socket.destroy(); return; }
 	peers.add(socket);
 	const chunks: Buffer[] = [];
 	let length = 0;
 	let finished = false;
-	const deadline = setTimeout(() => { finished = true; socket.destroy(); }, DEADLINE_MS);
+	const abort = new AbortController();
+	let deadline = setTimeout(() => {
+		finished = true;
+		abort.abort(new BridgeError("ADMIN_TIMEOUT", "Local administration timed out; nothing was replayed."));
+		socket.destroy();
+	}, DEADLINE_MS);
 	deadline.unref();
 	socket.on("error", () => { socket.destroy(); });
-	socket.once("close", () => { clearTimeout(deadline); peers.delete(socket); });
+	socket.once("close", () => {
+		clearTimeout(deadline);
+		peers.delete(socket);
+		if (!finished) {
+			finished = true;
+			abort.abort(new BridgeError("CANCELLED", "The local administration caller disconnected."));
+		}
+	});
 	const respond = (envelope: Envelope) => {
 		if (finished) return;
 		finished = true;
+		clearTimeout(deadline);
 		socket.end(`${JSON.stringify(envelope)}\n`);
 	};
 	socket.on("data", (chunk: Buffer) => {
 		if (finished) return;
 		length += chunk.length;
-		if (length > MAX_REQUEST_BYTES) { respond(errorEnvelope(invalidRequest())); socket.resume(); return; }
+		if (length > MAX_CLIENT_REQUEST_BYTES) { respond(errorEnvelope(invalidRequest())); socket.resume(); return; }
 		chunks.push(chunk);
 	});
 	// EOF, not just the first newline, commits the one-request frame. Pipelining,
@@ -157,17 +192,32 @@ function serve(socket: Socket, handle: (input: AdminRequest) => AdminReply, peer
 		let input: AdminRequest;
 		try { input = AdminRequestSchema.parse(decodeFrame(chunks, length)); }
 		catch { respond(errorEnvelope(invalidRequest())); return; }
-		let reply: AdminReply;
-		try { reply = handle(input); }
-		catch (error) { respond(handlerFailure(error, input.op === "set")); return; }
-		try {
-			const checked = AdminReplySchema.parse(reply);
-			if (checked.op !== input.op) throw invalidReply();
-			const encoded = `${JSON.stringify({ ok: true, reply: checked })}\n`;
-			if (Buffer.byteLength(encoded) > MAX_REPLY_BYTES) throw invalidReply();
-			finished = true;
-			socket.end(encoded);
-		} catch { respond(errorEnvelope(input.op === "set" ? unknownOutcome() : invalidReply())); }
+		if (length > maxRequestBytes(input.op)) { respond(errorEnvelope(invalidRequest())); return; }
+		const execDeadline = requestDeadlineMs(input);
+		if (execDeadline !== DEADLINE_MS) {
+			clearTimeout(deadline);
+			deadline = setTimeout(() => {
+				finished = true;
+				abort.abort(new BridgeError("ADMIN_TIMEOUT", "Local administration timed out; nothing was replayed."));
+				socket.destroy();
+			}, execDeadline);
+			deadline.unref();
+		}
+		void (async () => {
+			let reply: AdminReply;
+			try { reply = await handle(input, abort.signal); }
+			catch (error) { respond(handlerFailure(error, input.op === "set")); return; }
+			if (finished) return;
+			try {
+				const checked = AdminReplySchema.parse(reply);
+				if (checked.op !== input.op) throw invalidReply();
+				const encoded = `${JSON.stringify({ ok: true, reply: checked })}\n`;
+				if (Buffer.byteLength(encoded) > maxReplyBytes(input.op)) throw invalidReply();
+				finished = true;
+				clearTimeout(deadline);
+				socket.end(encoded);
+			} catch { respond(errorEnvelope(input.op === "set" ? unknownOutcome() : invalidReply())); }
+		})();
 	});
 }
 
@@ -199,7 +249,7 @@ function stopServer(server: Server, peers: Set<Socket>): Promise<void> {
  * socket to admin.sock, and REMOVE the staging directory before returning. Its
  * retained fd refers to an orphan directory that cannot acquire new entries;
  * the runtime's eventual unlink cannot reach any replacement pathname. */
-export async function startAdminSocket(stateDir: string, handle: (input: AdminRequest) => AdminReply): Promise<{ close(): Promise<void> }> {
+export async function startAdminSocket(stateDir: string, handle: AdminHandler): Promise<{ close(): Promise<void> }> {
 	if (process.platform !== "linux") throw unsupported();
 	const directory = openStateDirectory(stateDir);
 	if (directory === undefined) throw unavailable();
@@ -272,7 +322,7 @@ export async function startAdminSocket(stateDir: string, handle: (input: AdminRe
 
 /** Exactly one connection and one write attempt. A missing/invalid result after
  * a set write is not evidence that the CAS failed and must never be retried here. */
-export async function adminRequest(stateDir: string, input: AdminRequest, signal: AbortSignal): Promise<AdminReply> {
+export async function adminRequest(stateDir: string, input: AdminRequest, signal: AbortSignal, options?: { timeoutMs?: number }): Promise<AdminReply> {
 	if (process.platform !== "linux") throw unsupported();
 	const cancelled = () => new BridgeError(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "ADMIN_TIMEOUT" : "CANCELLED", "Local administration stopped before a confirmed result; nothing was replayed.");
 	if (signal.aborted) throw cancelled();
@@ -280,7 +330,9 @@ export async function adminRequest(stateDir: string, input: AdminRequest, signal
 	if (!parsed.success) throw invalidRequest();
 	const request = parsed.data;
 	const encoded = `${JSON.stringify(request)}\n`;
-	if (Buffer.byteLength(encoded) > MAX_REQUEST_BYTES) throw invalidRequest();
+	if (Buffer.byteLength(encoded) > maxRequestBytes(request.op)) throw invalidRequest();
+	const replyLimit = maxReplyBytes(request.op);
+	const deadlineMs = options?.timeoutMs ?? requestDeadlineMs(request);
 	const directory = openStateDirectory(stateDir);
 	if (directory === undefined) throw unavailable();
 	let pinned: number | undefined;
@@ -306,7 +358,7 @@ export async function adminRequest(stateDir: string, input: AdminRequest, signal
 		};
 		const lost = (error: BridgeError) => finish(sent && request.op === "set" ? unknownOutcome() : error);
 		const onAbort = () => lost(cancelled());
-		const deadline = setTimeout(() => lost(new BridgeError("ADMIN_TIMEOUT", "Local administration timed out; nothing was replayed.")), DEADLINE_MS);
+		const deadline = setTimeout(() => lost(new BridgeError("ADMIN_TIMEOUT", "Local administration timed out; nothing was replayed.")), deadlineMs);
 		deadline.unref();
 		socket.once("error", () => lost(unavailable()));
 		socket.once("close", () => { if (!settled) lost(unavailable()); });
@@ -319,7 +371,7 @@ export async function adminRequest(stateDir: string, input: AdminRequest, signal
 		socket.on("data", (chunk: Buffer) => {
 			if (settled) return;
 			length += chunk.length;
-			if (length > MAX_REPLY_BYTES) { lost(invalidReply()); return; }
+			if (length > replyLimit) { lost(invalidReply()); return; }
 			chunks.push(chunk);
 		});
 		socket.once("end", () => {

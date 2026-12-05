@@ -506,6 +506,53 @@ tern-omp-bridge binding status --server --state-dir /absolute/broker-state --ses
   forward or loosen it. [Deployment and restart impact](installation.md#升级与回退)
   includes the required maintenance window and explicit reauthorization.
 
+### Control online clients directly on the Linux agent host
+
+On the Linux agent host, the broker's OS account can also invoke online paired
+clients directly over the same private `0600` administrative Unix socket
+(`admin.sock`), **without an OMP session, session binding, or Tern window**.
+Connected protocol-3 clients (`v0.6.5` and newer) need no client-side upgrade;
+their native client-local safety policies and OS permissions still apply.
+
+```sh
+# 1. List online registered clients (exact client IDs, names, platform/arch)
+tern-omp-bridge client list
+tern-omp-bridge client list --state-dir /absolute/broker-state --json
+
+# 2. Run a command directly on an online client (by exact ID or unique online name)
+tern-omp-bridge client exec client_abc123 -- uname -a
+tern-omp-bridge client exec Workstation --cwd /tmp --timeout 10000 -- sh -c 'echo out; echo err >&2; exit 7'
+tern-omp-bridge client exec Workstation --command 'pwd && ls -la' --json
+tern-omp-bridge client exec WindowsBox --cwd 'C:\Users\Alice\Projects' --command 'pwd'
+
+# 3. Push a local file (text or binary, e.g. PDF/script) with end-to-end SHA-256 verification
+tern-omp-bridge client push Workstation ./report.pdf /tmp/report.pdf
+tern-omp-bridge client push WindowsBox ./report.pdf 'C:\Users\Alice\Downloads\report.pdf' --json
+
+# 4. Pull a remote file from an online client with end-to-end SHA-256 verification
+tern-omp-bridge client pull Workstation /tmp/output.bin ./output.bin
+tern-omp-bridge client pull WindowsBox 'C:\Users\Alice\Downloads\output.bin' ./output.bin --json
+```
+
+- **Target matching:** `<CLIENT_ID_OR_NAME>` matches an exact online client ID
+  first, otherwise a unique online display name. If multiple online clients
+  share the same name, the command fails closed and lists their exact IDs so
+  you can specify one unambiguously. Offline or unknown targets are rejected.
+- **`client exec`:** Uses the client's native `bash` executor (embedded POSIX
+  brush on Linux, macOS, and Windows), captures `stdout` and `stderr`
+  separately, streams them to the CLI's `stdout`/`stderr`, and exits with the
+  remote command's real exit code (`124` on timeout). Pass `-- <COMMAND...>`
+  for literal argv tokens or `--command "<cmd>"` for a shell command string.
+  `--timeout` is in milliseconds (`0` disables the command deadline). `--cwd`
+  and remote paths are forwarded verbatim to the target client without
+  Linux-host path rewriting.
+- **`client push` / `client pull`:** Stream arbitrary binary files in chunks
+  through a temporary file, verify SHA-256 digests on both ends before atomic
+  commit, and dispose their ephemeral client execution context on exit.
+- **State directory:** Omit `--state-dir` to use `TERN_OMP_BRIDGE_HOME` or the
+  default Linux bridge state directory. The existing `tern-omp-bridge client
+  --host SSH_ALIAS ...` daemon command remains unchanged.
+
 ## Existing tools, not a second tool family
 
 Execution tools use `target: "agent" | "client"`; omitting `target` keeps

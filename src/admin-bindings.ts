@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { AdminReply, AdminRequest } from "./admin-protocol.ts";
+import type { AdminRequest, BindingAdminReply } from "./admin-protocol.ts";
 import { BridgeError } from "./protocol.ts";
 import type { SessionBindings } from "./session-bindings.ts";
 
@@ -8,7 +8,10 @@ export interface LiveRegistration { sessionId: string; lease: string; pane?: str
 
 /** Synchronous: no connection lifecycle event or competing write can intervene between selection and CAS. */
 export function handleAdminBinding(request: AdminRequest, live: () => Iterable<LiveRegistration>, instance: string,
-	bindings: SessionBindings, broadcast: (sessionId: string) => void): AdminReply {
+	bindings: SessionBindings, broadcast: (sessionId: string) => void): BindingAdminReply {
+	if (request.op === "client.execute" || request.op === "client.context.close") {
+		throw new BridgeError("INVALID_ADMIN_REQUEST", "Direct client operations are not session binding requests.");
+	}
 	if (request.op === "list") return { op: "list", devices: bindings.devices().filter(device => device.online) };
 	if (request.op === "sessions") {
 		const sessions = new Map<string, Set<string>>();

@@ -13,6 +13,7 @@ import { ensureManagedService, runManagedService } from "./setup-managed.ts";
 import { resumeClient } from "./client-resume.ts";
 import { inspectLegacyClientMigration } from "./client-migration.ts";
 import { BINDING_HELP, bindingCommand, bindingTerminalText, parseBindingArguments } from "./binding-cli.ts";
+import { CLIENT_CONTROL_HELP, isClientControlVerb, parseClientControlArguments, runClientControlCommand } from "./client-control-cli.ts";
 
 const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
 
@@ -20,6 +21,11 @@ const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
           [--server | --viewer] [--state-dir ABS_PATH] [--pane ID|@focused]
           [--session OMP_ID] [--control SOCKET_OR_PORT]
           [--plugin-data ABS_PATH] [--tern-executable ABS_PATH] [--json]
+  client list [--state-dir ABS_PATH] [--json]
+  client exec <CLIENT_ID_OR_NAME> [--cwd DIR] [--timeout MS] [--state-dir ABS_PATH] [--json] -- <COMMAND...>
+  client exec <CLIENT_ID_OR_NAME> [--cwd DIR] [--timeout MS] [--state-dir ABS_PATH] [--json] --command <CMD>
+  client push <CLIENT_ID_OR_NAME> <LOCAL_FILE> <REMOTE_PATH> [--state-dir ABS_PATH] [--json]
+  client pull <CLIENT_ID_OR_NAME> <REMOTE_PATH> <LOCAL_FILE> [--state-dir ABS_PATH] [--json]
   setup --host SSH_ALIAS --plugin-data PATH --package-root PATH
         [--remote-root POSIX_PATH] [--agent-dir POSIX_PATH] [--tern-dir POSIX_PATH]
         [--tern-executable ABSOLUTE_LOCAL_PATH]
@@ -158,6 +164,19 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 		assertSupportedRuntime();
 		console.log(await bindingCommand(binding));
 		return;
+	}
+	if (command === "client") {
+		const sub = args[1];
+		if (sub === "--help" || sub === "-h") { console.log(CLIENT_CONTROL_HELP); return; }
+		if (isClientControlVerb(sub)) {
+			const separator = args.indexOf("--");
+			const flagSlice = separator >= 0 ? args.slice(2, separator) : args.slice(2);
+			if (flagSlice.includes("--help") || flagSlice.includes("-h")) { console.log(CLIENT_CONTROL_HELP); return; }
+			const clientControl = parseClientControlArguments(args.slice(1));
+			assertSupportedRuntime();
+			await runClientControlCommand(clientControl);
+			return;
+		}
 	}
 	if (OPTIONS[command] && args.length === 2 && (args[1] === "--help" || args[1] === "-h")) { console.log(HELP); return; }
 	const options = argumentsFor(command, args.slice(1));

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { ServerPaneIdSchema, type AdminReply, type AdminRequest } from "./admin-protocol.ts";
+import { ServerPaneIdSchema, type AdminRequest, type BindingAdminReply } from "./admin-protocol.ts";
 import { adminRequest } from "./admin-socket.ts";
 import { desiredBindingClientIds, type BindingQuery } from "./binding-command.ts";
 import { BridgeError } from "./protocol.ts";
@@ -19,7 +19,7 @@ function invalidReply(): BridgeError {
 	return new BridgeError("INVALID_ADMIN_RESPONSE", "The local administrator socket returned an inconsistent operation or target; no request was retried.");
 }
 
-export async function runAdminBinding(query: BindingQuery, pane: string | undefined, stateDir: string, signal: AbortSignal, environment: NodeJS.ProcessEnv = process.env): Promise<AdminReply> {
+export async function runAdminBinding(query: BindingQuery, pane: string | undefined, stateDir: string, signal: AbortSignal, environment: NodeJS.ProcessEnv = process.env): Promise<BindingAdminReply> {
 	if (query.verb === "sessions" || query.verb === "list") {
 		if (pane !== undefined || query.sessionId !== undefined) throw new BridgeError("USAGE", "Server sessions and list are global; --pane and --session filters are not supported. Use status for a selected session.");
 		const reply = await adminRequest(stateDir, { op: query.verb }, signal);

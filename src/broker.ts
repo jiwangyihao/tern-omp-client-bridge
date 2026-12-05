@@ -15,6 +15,7 @@ import { SessionBindings } from "./session-bindings.ts";
 import { UploadStore } from "./uploads.ts";
 import { RpcPeer, TRANSPORT_PROBE_INTERVAL_MS, TRANSPORT_PROBE_TIMEOUT_MS, TransportHeartbeatSchema, type RpcContext } from "./wire.ts";
 import { handleAdminBinding, type LiveRegistration } from "./admin-bindings.ts";
+import type { AdminReply, AdminRequest } from "./admin-protocol.ts";
 import { prepareAdminStateDirectory, startAdminSocket } from "./admin-socket.ts";
 
 const RegistrationSchema = z.object({ device: DeviceDescriptorSchema, publicKey: z.string().max(4096), signature: z.string().max(1024) });
@@ -112,12 +113,7 @@ class Broker {
 			},
 		});
 		if (process.platform === "linux") {
-			const live = () => this.#liveRegistrations();
-			const broadcast = (sessionId: string) => this.#broadcast(sessionId);
-			this.#admin = await startAdminSocket(this.stateDir, request => {
-				if (this.#closed) throw new BridgeError("BRIDGE_CLOSED", "The broker is shutting down.");
-				return handleAdminBinding(request, live, this.#instance, this.#bindings, broadcast);
-			});
+			this.#admin = await startAdminSocket(this.stateDir, (request, signal) => this.#handleAdmin(request, signal));
 		}
 		const endpoint: Endpoint = { url: `http://127.0.0.1:${this.#server.port}`, token: this.#token, pid: process.pid };
 		await writePrivateJson(path.join(this.stateDir, "server.json"), endpoint);
@@ -406,6 +402,69 @@ class Broker {
 		intent.phase = "finished";
 		const socket = this.#clients.get(intent.clientId);
 		if (socket?.data.role === "client") socket.data.peer?.notify("intent.finished", { id: intent.id, viewId: intent.input.viewId, kind: intent.input.kind, ...(error ? { error } : {}) });
+	}
+
+	async #handleAdmin(request: AdminRequest, signal: AbortSignal): Promise<AdminReply> {
+		if (this.#closed) throw new BridgeError("BRIDGE_CLOSED", "The broker is shutting down.");
+		if (request.op === "sessions" || request.op === "list" || request.op === "status" || request.op === "set") {
+			return handleAdminBinding(request, () => this.#liveRegistrations(), this.#instance, this.#bindings, sessionId => this.#broadcast(sessionId));
+		}
+		if (request.op === "client.context.close") {
+			return await this.#adminCloseContext(request.clientId, request.contextId, signal);
+		}
+		return await this.#adminExecute(request, signal);
+	}
+
+	async #adminExecute(request: Extract<AdminRequest, { op: "client.execute" }>, signal: AbortSignal): Promise<Extract<AdminReply, { op: "client.execute" }>> {
+		const socket = this.#clients.get(request.clientId);
+		if (socket?.data.role !== "client" || !socket.data.ready || !socket.data.peer || !socket.data.device) {
+			throw new BridgeError("CLIENT_OFFLINE", "The requested client is not currently connected.");
+		}
+		const device = socket.data.device;
+		const executeRequest: ExecuteRequest = {
+			target: {
+				requestId: crypto.randomUUID(),
+				sessionId: "server-admin:direct",
+				contextId: request.contextId,
+				bindingRevision: 0,
+				device,
+			},
+			tool: request.tool,
+			params: request.params,
+		};
+		try {
+			const raw = await socket.data.peer.request("execute", executeRequest, {
+				signal,
+				...(request.timeoutMs !== undefined && request.timeoutMs > 0 ? { timeoutMs: request.timeoutMs } : {}),
+			});
+			return { op: "client.execute", device, result: ToolResultSchema.parse(raw) };
+		} catch (error) {
+			if (error instanceof BridgeError) {
+				const code = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.code) ? error.code.toUpperCase() : "CLIENT_EXEC_FAILED";
+				throw new BridgeError(code, error.message);
+			}
+			throw new BridgeError("CLIENT_EXEC_FAILED", failure(error).message);
+		}
+	}
+
+	async #adminCloseContext(clientId: string, contextId: string, signal: AbortSignal): Promise<Extract<AdminReply, { op: "client.context.close" }>> {
+		let pending = this.#disposals.get(clientId);
+		if (!pending) { pending = new Set(); this.#disposals.set(clientId, pending); }
+		pending.add(contextId);
+		const socket = this.#clients.get(clientId);
+		if (socket?.data.role === "client" && socket.data.ready && socket.data.peer) {
+			try {
+				await socket.data.peer.request("context.close", { contextId }, { signal, timeoutMs: 15_000 });
+				pending.delete(contextId);
+			} catch (error) {
+				if (error instanceof BridgeError) {
+					const code = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.code) ? error.code.toUpperCase() : "CONTEXT_CLOSE_FAILED";
+					throw new BridgeError(code, error.message);
+				}
+				throw new BridgeError("CONTEXT_CLOSE_FAILED", failure(error).message);
+			}
+		}
+		return { op: "client.context.close", ok: true };
 	}
 
 	async #execute(request: ExecuteRequest, options: ExecutionOptions = {}): Promise<ToolResult> {
