@@ -125,7 +125,7 @@ try {
 	const stop = () => { child.kill("SIGTERM"); };
 	process.once("SIGINT", stop);
 	process.once("SIGTERM", stop);
-	const deadline = setTimeout(() => child.kill("SIGKILL"), 120_000);
+	const deadline = setTimeout(() => child.kill("SIGKILL"), 300_000);
 	try { assert.equal(await child.exited, 0, `Native binding acceptance failed; private artifacts: ${root}`); }
 	finally { clearTimeout(deadline); process.off("SIGINT", stop); process.off("SIGTERM", stop); }
 	succeeded = true;

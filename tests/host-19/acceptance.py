@@ -194,6 +194,22 @@ def exercise(root, env):
             pane.wait('real session activation and visible native draft locator',
                       lambda: (root / 'activation.json').exists() and pane.locator() and pane.editor)
             destination = pane.locator()
+            report = json.loads((root / 'activation.json').read_text())
+            admin_checked = sys.platform == 'linux' and 'BRIDGE_ACCEPTANCE_LOADER' not in env
+            if admin_checked:
+                # A real compiled host and an empty administrator HOME, without a
+                # Tern viewer, paired client, or fabricated pane in this PTY.
+                def admin(*args):
+                    result = subprocess.run([env['BRIDGE_ACCEPTANCE_BUN'], CLI, 'binding', *args, '--json'],
+                                            cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                            text=True, check=True, timeout=8)
+                    return json.loads(result.stdout)
+                session_id = report['sessionId']
+                assert admin('sessions') == [{'sessionId': session_id, 'panes': []}]
+                status = admin('status', '--session', session_id)
+                assert status['source'] == 'server-admin' and status['binding']['sessionId'] == session_id
+                assert status['binding']['clientIds'] == [] and status['binding']['revision'] == 0
+                assert admin('list') == []
             image = root / 'attached.png'
             image.write_bytes(PNG)
             draft = 'before SELECT after'
@@ -240,10 +256,10 @@ def exercise(root, env):
                 raise AssertionError('ordinary file bytes/path/reminder or existing draft missing after mixed upload')
             if pane.locator() != destination:
                 raise AssertionError('unsent draft destination unexpectedly rotated')
-            report = json.loads((root / 'activation.json').read_text())
             mode = f"installed loader {env['BRIDGE_ACCEPTANCE_LOADER']}" if 'BRIDGE_ACCEPTANCE_LOADER' in env else 'fresh install'
             print(f"OMP {report['hostVersion']} ({mode}; {env['BRIDGE_ACCEPTANCE_ASSET']}; sha256 {env['BRIDGE_ACCEPTANCE_SHA256']}): {report}; "
-                  'native locator, ordinary paste, literal selection edit, PNG path paste and directed mixed transfer; two unsent attachments')
+                  'native locator, ordinary paste, literal selection edit, PNG path paste and directed mixed transfer; two unsent attachments'
+                  + ('; bare server CLI discovered the actual OMP session and its unbound state' if admin_checked else ''))
         finally:
             if child.poll() is None:
                 child.terminate()

@@ -20,9 +20,15 @@ export interface DeviceStatus extends DeviceDescriptor {
 }
 
 export interface SwitchActor {
+	/** Absent on legacy protocol-3 paired-client changes. Never accepted as mutation input. */
+	readonly kind?: "client" | "server-admin";
 	readonly id: string;
 	readonly name: string;
 }
+
+// ':' is outside the client ID grammar. Even a protocol-3 reader that ignores
+// the new discriminator cannot mistake this ID for a registered client device.
+export const SERVER_ADMIN_ACTOR = Object.freeze({ kind: "server-admin", id: "server-admin:local", name: "Local server administrator" } as const);
 
 export interface BindingChange {
 	readonly revision: number;

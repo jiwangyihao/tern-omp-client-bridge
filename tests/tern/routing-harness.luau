@@ -617,10 +617,11 @@ function run(entry, loadModule)
 		end
 		function f.setTransfers(items) ui.transfers = items; f.poll() end
 		function f.status() return handlers.status({ pane = focused }) end
-		function f.binding(ids, devices, revision)
+		function f.binding(ids, devices, revision, change)
 			local view = assert(ui.views[f.viewId])
 			view.state.binding.clientIds = ids
 			view.state.binding.revision = revision or view.state.binding.revision
+			view.state.binding.change = change
 			view.state.devices = copy(devices)
 			f.poll()
 		end
@@ -3097,6 +3098,23 @@ function run(entry, loadModule)
 		f.resolve(f.take("/v1/intents", f.viewId), "session-A", "draft-A")
 		local bind = f.take("/v1/intents", f.viewId).body
 		assert(bind.expectedRevision == 9 and table.concat(bind.clientIds, ",") == "client-33,client-34")
+	end)
+
+	case("native card describes server-admin changes without mistaking a similarly named client for an administrator", function(f)
+		f.warm()
+		local devices = { { id = "peer", name = "Local server administrator", platform = "linux", online = true } }
+		local function caption()
+			for _, row in f.widgets.bridge.render({ pane = f.original }).card do if row.id == "agent-caption" then return row.text end end
+			error("missing binding caption")
+		end
+		for _, actor in { { kind = "server-admin", id = "server-admin:local", name = "Local server administrator" },
+			{ id = "server-admin:local", name = "Local server administrator" } } do
+			f.binding({ "peer" }, devices, 1, { actor = actor })
+			assert(caption():find("Changed by server administrator", 1, true))
+		end
+		f.binding({}, devices, 2, { actor = { id = "peer", name = "Local server administrator" } })
+		assert(caption():find("Changed by client Local server administrator", 1, true))
+		assert(f.status()[1].text == "Connected · Unbound" and #f.binds() == 0)
 	end)
 
 	case("widget explicitly removes a joined offline device, preserving its peer", function(f)

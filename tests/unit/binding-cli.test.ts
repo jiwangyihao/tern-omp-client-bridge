@@ -24,15 +24,15 @@ async function fixture(): Promise<string> {
 }
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-for (const verb of ["status", "list", "clear"] as const) test(`${verb} defaults to the focused pane`, () => {
-	expect(options(verb)).toEqual({ query: { verb }, pane: "@focused", json: false });
+for (const verb of ["status", "list", "clear"] as const) test(`${verb} leaves pane and role unresolved until local role selection`, () => {
+	expect(options(verb)).toEqual({ query: { verb }, json: false });
 });
 for (const verb of ["bind", "unbind", "switch"] as const) test(`${verb} takes one stable client ID`, () => {
-	expect(options(verb, "client_0123", "--json")).toEqual({ query: { verb, clientId: "client_0123" }, pane: "@focused", json: true });
+	expect(options(verb, "client_0123", "--json")).toEqual({ query: { verb, clientId: "client_0123" }, json: true });
 });
-test("sessions enumerates all, session alone searches all, and an explicit pane pins both", () => {
-	expect(options("sessions").pane).toBe("all");
-	expect(options("status", "--session", "omp-1")).toEqual({ query: { verb: "status", sessionId: "omp-1" }, pane: "all", json: false });
+test("omitted selectors stay absent, and an explicit pane pins both selectors", () => {
+	expect(options("sessions").pane).toBeUndefined();
+	expect(options("status", "--session", "omp-1")).toEqual({ query: { verb: "status", sessionId: "omp-1" }, json: false });
 	expect(options("switch", "client_A", "--session", "omp-1", "--pane", "9007199254740991")).toEqual({ query: { verb: "switch", clientId: "client_A", sessionId: "omp-1" }, pane: "9007199254740991", json: false });
 	expect(options("status", "--pane", "@focused", "--session", "omp-1").pane).toBe("@focused");
 	expect(options("status", "--pane", "0").pane).toBe("0");
@@ -49,15 +49,38 @@ const invalidArguments = [
 	[], ["unknown"], ["status", "client_A"], ["clear", "client_A"], ["bind"], ["switch", "--json"],
 	["bind", "Device Name"], ["unbind", "client/A"], ["bind", "x".repeat(257)], ["status", "--json", "yes"],
 	["status", "--json", "--json"], ["status", "--pane", "12", "--pane", "13"], ["status", "--session"],
-	...["@all", "all", "-1", "01", "+1", "1.0", "1e3", "9007199254740992", "#12", "12\n"].map(pane => ["status", "--pane", pane]),
+	...["@all", "all", "-1", "01", "+1", "1.0", "1e3", "18446744073709551616", "#12", "12\n"].map(pane => ["status", "--pane", pane]),
 	...["0", "65536", "01", "-1", "127.0.0.1:1234", "http://127.0.0.1:1234", "remote:12", "relative.sock", "12\n"].map(control => ["status", "--control", control]),
-	...["actor", "actor-id", "client-name", "token", "credential", "url", "control-file", "state-dir", "name"].map(flag => ["status", `--${flag}`, "unsafe"]),
+	...["actor", "actor-id", "client-name", "token", "credential", "url", "control-file", "name"].map(flag => ["status", `--${flag}`, "unsafe"]),
+	["status", "--state-dir", "relative"], ["status", "--viewer", "--pane", "9007199254740992"],
+	["status", "--server", "--viewer"], ["status", "--server", "--server"], ["status", "--viewer", "--viewer"],
+	["status", "--server", "--pane", "@focused"], ["status", "--server", "--control", "1234"],
+	["status", "--viewer", "--state-dir", path.join(os.tmpdir(), "state")],
+	["status", "--state-dir", path.join(os.tmpdir(), "state"), "--plugin-data", os.tmpdir()],
+	["status", "--server", "--tern-executable", process.execPath],
 	["status", "--plugin-data", "relative"], ["status", "--plugin-data", path.join(os.tmpdir(), "bad\u001b[2J")],
 	["status", "--tern-executable", "tern"], ["status", "--session", "omp\u202espoof"], ["status", "--session", "x".repeat(257)],
 	["status", "--pane=12"], ["status", "--", "--json"],
 ];
 for (const args of invalidArguments) test(`rejects ambiguous/unsafe binding arguments ${JSON.stringify(args)}`, () => {
 	expect(() => parseBindingArguments(args)).toThrow();
+});
+
+test("role flags are explicit, viewer routing flags select viewer, and state-dir selects server", () => {
+	expect(options("status", "--server").role).toBe("server");
+	expect(options("status", "--viewer").role).toBe("viewer");
+	expect(options("status", "--control", "4321").role).toBe("viewer");
+	expect(options("status", "--plugin-data", os.tmpdir()).role).toBe("viewer");
+	expect(options("status", "--tern-executable", process.execPath).role).toBe("viewer");
+	const stateDir = path.join(os.tmpdir(), "server 'literal';$path");
+	expect(options("status", "--state-dir", stateDir)).toEqual({ query: { verb: "status" }, json: false, role: "server", stateDir });
+	expect(options("status", "--server", "--pane", "18446744073709551615").pane).toBe("18446744073709551615");
+	expect(options("status", "--pane", "9007199254740992").pane).toBe("9007199254740992");
+});
+
+for (const verb of ["list", "sessions"]) for (const flag of ["--pane", "--session"]) test(`server ${verb} rejects ${flag} instead of silently ignoring it`, () => {
+	expect(() => options(verb, "--server", flag, "12")).toThrow("global");
+	expect(options(verb, "--viewer", flag, "12").role).toBe("viewer");
 });
 
 test("native plugin data defaults match Linux, macOS, Windows and TERN_CONFIG_DIR", () => {
@@ -233,6 +256,16 @@ test("JSON reports are public allowlisted objects except sessions returns an arr
 	expect(() => formatBindingReports(options("status", "--json"), [])).toThrow();
 	expect(() => formatBindingReports(options("status", "--json"), [report, report])).toThrow();
 });
+
+test("viewer reports preserve server-admin provenance without claiming this device was the actor", () => {
+	const admin = { ...report, binding: { ...report.binding, change: { ...report.binding.change!, actor: { kind: "server-admin" as const, id: "server-admin:local", name: "Local server administrator" } } } };
+	const parsed = JSON.parse(formatBindingReports(options("status", "--json"), [admin]));
+	expect(parsed.binding.change.actor).toEqual(admin.binding.change.actor);
+	expect(parsed.device).toEqual(report.device);
+	const text = formatBindingReports(options("status"), [admin]);
+	expect(text).toContain("[server-admin]");
+	expect(text).toContain("This device: Viewer (client_A)");
+});
 test("terminal escape sequences and Unicode direction controls cannot affect human or JSON output", () => {
 	const name = "Attacker\u001b]52;c;payload\u0007\u009b2J\u202espoof\u2028line";
 	const hostile = { ...report, device: { ...report.device, name }, binding: { ...report.binding, change: { ...report.binding.change!, actor: { id: "client_A", name } } }, devices: report.devices.map(device => ({ ...device, name })) };
@@ -250,6 +283,9 @@ for (const args of [["--help"], ["binding", "--help"], ["binding", "switch", "--
 		const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli, ...args], { timeout: 10_000, maxBuffer: 64 * 1024 });
 		expect(stderr).toBe("");
 		expect(stdout).toContain("--session");
+		expect(stdout).toContain("--server");
+		expect(stdout).toContain("--viewer");
+		expect(stdout).toContain("--state-dir");
 		expect(stdout).toContain("--control");
 		expect(stdout).toContain("CLIENT_ID");
 	}, 12_000);

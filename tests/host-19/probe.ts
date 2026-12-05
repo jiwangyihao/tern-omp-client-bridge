@@ -123,7 +123,7 @@ export default async function verifyActiveBridge(api: ExtensionAPI): Promise<voi
 			assert.equal((await decide("grep --help", "agent"))?.block, undefined, "agent command was incorrectly blocked");
 			assert.equal((await decide("printf fixture", "client"))?.block, undefined, "ordinary client shell command was incorrectly blocked");
 			writeFileSync(join(root, "activation.json"), JSON.stringify({ hostVersion: api.pi.VERSION, sdkVersion: VERSION,
-				tools: [...tools.keys()].sort(), renderHooks: true, bashCwd,
+				sessionId: ctx.sessionManager.getSessionId(), tools: [...tools.keys()].sort(), renderHooks: true, bashCwd,
 				scopedDeny: true, clientBashGuard: true }), { flag: "wx" });
 		} catch (error) {
 			writeFileSync(join(root, "activation.json"), JSON.stringify({ error: String(error) }), { flag: "wx" });

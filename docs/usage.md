@@ -464,6 +464,48 @@ tern-omp-bridge binding status --pane "$pane" --session "$omp_session" --json
 
 **Why a Bridge command?** In Tern 0.9.42, `tern plugin` manages packages and `tern ctl plugins run` runs an action with no business arguments or result (`tern docs reference/cli`, `tern docs guides/commands`). The Bridge command uses real `tern ctl` for window-scoped discovery, then the paired client's existing authenticated UI protocol for the operation and its receipt. It does not install a `tern` shim, simulate clicks or grant Carly a binding tool.
 
+### Bind directly on the Linux agent host (release candidate)
+
+With the upgraded broker running, log into the **broker's OS account** and use
+its dependency-complete CLI. On a broker-only host the following commands use
+the private administrative Unix socket. They need **no `client.json`, no local
+paired client, and no Tern window or `--control`**. Use `bun src/cli.ts` from
+the candidate package if `tern-omp-bridge` is not on `PATH`.
+
+```sh
+tern-omp-bridge binding sessions --json                  # live OMP conversation IDs and server pane IDs
+tern-omp-bridge binding list --json                      # online paired devices, even with no sessions
+tern-omp-bridge binding status --session "$sid"          # all members, including retained offline ones
+tern-omp-bridge binding bind "$A" --session "$sid"       # add, preserving other members
+tern-omp-bridge binding bind "$B" --pane "$pane"         # native server pane from sessions
+tern-omp-bridge binding unbind "$A" --pane "$pane" --session "$sid"
+tern-omp-bridge binding switch "$C" --session "$sid"     # replace the entire set atomically
+tern-omp-bridge binding clear --session "$sid"            # remove all members
+tern-omp-bridge binding status --server --state-dir /absolute/broker-state --session "$sid"
+```
+
+- `--state-dir` selects the broker's state directory and implies server mode;
+  omission uses `TERN_OMP_BRIDGE_HOME` or the normal Linux state root. Use
+  `--server` / `--viewer` explicitly on a dual-role machine. Viewer-specific
+  flags select the existing viewer path; failed requests never retry with a
+  different authority. An old broker must be upgraded at an approved cutover.
+- Server `sessions` and `list` are global; do not pass selectors to them.
+  `status` and mutations take an exact OMP session ID and/or a **server-native**
+  decimal pane ID, not a pane title or the viewer's window-packed ID. From a
+  valid Tern pane the native `TERN_PANE` can select the target. From a plain
+  SSH shell supply a selector; there is no first-session fallback. If multiple
+  live conversations report the same pane, add `--session`. Unknown, closed,
+  merely observed, or mismatched targets are refused. An empty `panes` array
+  means the host registered a conversation but did not supply a native pane.
+- The broker chooses the actor. An admin change reports `kind: server-admin`,
+  `id: server-admin:local`; client changes retain their signed device ID and
+  name. Both publish to the same UI/OMP watches and use the same revision and
+  offline-member rules. A stale revision or changed registration must be read
+  again; a lost response means **unknown**, not “safe to repeat”.
+- The local socket is for this OS account, not a remote HTTP endpoint. Do not
+  forward or loosen it. [Deployment and restart impact](installation.md#升级与回退)
+  includes the required maintenance window and explicit reauthorization.
+
 ## Existing tools, not a second tool family
 
 Execution tools use `target: "agent" | "client"`; omitting `target` keeps

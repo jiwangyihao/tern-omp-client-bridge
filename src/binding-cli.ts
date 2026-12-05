@@ -7,15 +7,18 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { runAdminBinding } from "./binding-admin.ts";
 import { runBinding, type BindingQuery, type BindingReport, type BindingTarget, type BindingVerb } from "./binding-command.ts";
-import { parseEndpoint, protectPrivatePath, type Endpoint } from "./config.ts";
-import { BridgeError } from "./protocol.ts";
+import { ServerPaneIdSchema, type AdminReply } from "./admin-protocol.ts";
+import { hasAdminSocket } from "./admin-socket.ts";
+import { defaultStateDir, parseEndpoint, protectPrivatePath, type Endpoint } from "./config.ts";
+import { BridgeError, type BindingState, type DeviceStatus } from "./protocol.ts";
 import { ClientIdSchema } from "./schemas.ts";
 import { isAbsoluteTernExecutablePath, resolveTernExecutable } from "./tern-executable.ts";
 import { ternDirectories } from "./tern-directories.ts";
 
 const VERBS = ["status", "list", "sessions", "bind", "unbind", "switch", "clear"] as const;
-const VALUE_FLAGS = ["pane", "session", "control", "plugin-data", "tern-executable"];
+const VALUE_FLAGS = ["pane", "session", "state-dir", "control", "plugin-data", "tern-executable"];
 const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const DEADLINE_MS = 20_000;
@@ -25,30 +28,46 @@ export const BINDING_HELP = `Usage: tern-omp-bridge binding COMMAND [OPTIONS]
   status | list | sessions
   bind CLIENT_ID | unbind CLIENT_ID | switch CLIENT_ID | clear
 
-  --pane ID|@focused       Exact native pane ID, not a title or client name
+  --server                Local Linux server administration over its private socket
+  --viewer                Paired-client operation in a local Tern viewer window
+  --state-dir ABS_PATH     Broker state directory; implies --server
+  --pane ID|@focused       Exact native pane ID (@focused is viewer-only)
   --session OMP_ID         Exact OMP conversation ID, not a Tern session name
-  --control ENDPOINT       Absolute local socket path or loopback TCP port
-  --plugin-data ABS_PATH   This device's omp-client-bridge plugin data directory
-  --tern-executable PATH   Absolute native Tern executable path on this device
-  --json                  Public report JSON (sessions: array; others: object)
+  --control ENDPOINT       Viewer-only absolute local socket or loopback TCP port
+  --plugin-data ABS_PATH   Viewer-only omp-client-bridge plugin data directory
+  --tern-executable PATH   Viewer-only absolute native Tern executable path
+  --json                  Public JSON; server sessions/list are arrays
 
-status shows the binding; list also shows paired clients and online state.
-bind adds a client, unbind removes one, switch replaces the entire set with one
-client, and clear removes all. Client IDs come from list; names are not IDs.
-Commands default to @focused; sessions enumerates eligible panes in the selected
-window. --session alone searches those panes. --pane plus --session pins both.
-An ambiguous session requires --pane. No first-window/global-socket fallback:
-run in a local Tern pane, or explicitly supply --control for the intended window.
-SSH environments require --control. The saved client.json identifies the actor;
-there are no actor, credential, URL, or client-name overrides. The Tern link only
-reads pane context; authenticated client intents perform changes without replay.
-A deadline or lost outcome is not evidence a change failed: inspect status for
-the original session before retrying. No binding request is retried automatically.
+Server administration needs no GUI, client endpoint, SSH or server bearer.
+It authorizes the local OS account, not proof of a human or a paired client.
+sessions enumerates live OMP sessions; list shows online registered devices,
+even with no sessions. Both are global and reject --pane/--session filters.
+status and changes need --session and/or a numeric server-native --pane, or a
+validated host TERN_PANE when neither is given. No focus/first-session fallback.
+--session alone supports headless sessions. Pane IDs are canonical uint64 strings.
+
+Without role flags, only a local broker selects server; no broker selects viewer.
+When both client and broker are provisioned, choose --server or --viewer explicitly.
+--control, --plugin-data and --tern-executable select viewer; mixing roles fails.
+An absent/unsafe server socket never downgrades to viewer; start/upgrade the broker.
+
+Viewer commands default to @focused; sessions enumerates eligible panes in the
+selected window. --session alone searches those panes; an ambiguous session needs
+--pane. Viewer list includes paired clients and online state for that session.
+Run in a local Tern pane or supply --control; SSH viewer environments require it.
+The saved client.json identifies the viewer actor. There are no actor, credential,
+URL or client-name overrides; server changes record the broker's server-admin actor.
+bind adds, unbind removes, switch replaces the set with one, and clear removes all.
+Client IDs come from list; names are not IDs. A deadline or lost outcome is not
+evidence a change failed: inspect the original session's status before retrying.
+Each change sends one exact snapshot CAS. No binding request is retried automatically.
 `;
 
 export interface BindingCliOptions {
 	readonly query: BindingQuery;
-	readonly pane: string;
+	readonly pane?: string;
+	readonly role?: "server" | "viewer";
+	readonly stateDir?: string;
 	readonly json: boolean;
 	readonly control?: string;
 	readonly pluginData?: string;
@@ -76,12 +95,12 @@ export function parseBindingArguments(args: readonly string[]): BindingCliOption
 		if (!ClientIdSchema.safeParse(clientId).success || clientId!.startsWith("-")) usage(`${verb} requires one exact CLIENT_ID from binding list`);
 	}
 	const values = new Map<string, string>();
-	let json = false;
+	const switches = new Set<string>();
 	while (index < args.length) {
 		const flag = args[index++]!;
-		if (flag === "--json") {
-			if (json) usage("Duplicate --json");
-			json = true;
+		if (flag === "--json" || flag === "--server" || flag === "--viewer") {
+			if (switches.has(flag)) usage(`Duplicate ${flag}`);
+			switches.add(flag);
 			continue;
 		}
 		if (!flag.startsWith("--") || !VALUE_FLAGS.includes(flag.slice(2))) usage("Unknown binding argument; use binding --help");
@@ -91,8 +110,16 @@ export function parseBindingArguments(args: readonly string[]): BindingCliOption
 		if (!value || value.startsWith("-") || UNSAFE_TEXT.test(value)) usage(`--${key} requires a nonempty safe value`);
 		values.set(key, value);
 	}
+	const server = switches.has("--server") || values.has("state-dir");
+	const viewer = switches.has("--viewer") || ["control", "plugin-data", "tern-executable"].some(key => values.has(key));
+	if (server && viewer) usage("Server and viewer options cannot be mixed; choose --server or --viewer.");
 	const explicitPane = values.get("pane");
-	if (explicitPane !== undefined && explicitPane !== "@focused" && !paneId(explicitPane)) usage("--pane must be @focused or a canonical nonnegative safe-integer pane ID");
+	if (explicitPane !== undefined && explicitPane !== "@focused" && !ServerPaneIdSchema.safeParse(explicitPane).success) usage("--pane must be a canonical uint64 pane ID, or @focused in viewer mode");
+	if (server && explicitPane === "@focused") usage("Server --pane requires a numeric server-native ID, never @focused");
+	if (viewer && explicitPane !== undefined && explicitPane !== "@focused" && !paneId(explicitPane)) usage("Viewer --pane must be @focused or a canonical nonnegative safe-integer pane ID");
+	const stateDir = values.get("state-dir");
+	if (stateDir !== undefined && !absolutePath(stateDir)) usage("--state-dir must be an absolute path on the server");
+	if (server && (verb === "sessions" || verb === "list") && (explicitPane !== undefined || values.has("session"))) usage("Server sessions and list are global; --pane and --session filters are not supported. Use status for a selected session.");
 	const sessionId = values.get("session");
 	if (sessionId !== undefined && sessionId.length > 256) usage("--session is limited to 256 characters");
 	const control = values.get("control");
@@ -103,7 +130,9 @@ export function parseBindingArguments(args: readonly string[]): BindingCliOption
 	if (ternExecutable !== undefined && !isAbsoluteTernExecutablePath(ternExecutable)) usage("--tern-executable must be an absolute native executable path on this device");
 	return {
 		query: { verb: verb as BindingVerb, ...(clientId === undefined ? {} : { clientId }), ...(sessionId === undefined ? {} : { sessionId }) },
-		pane: explicitPane ?? (verb === "sessions" || sessionId !== undefined ? "all" : "@focused"), json,
+		...(explicitPane === undefined ? {} : { pane: explicitPane }), json: switches.has("--json"),
+		...(server ? { role: "server" as const } : viewer ? { role: "viewer" as const } : {}),
+		...(stateDir === undefined ? {} : { stateDir }),
 		...(control === undefined ? {} : { control }), ...(pluginData === undefined ? {} : { pluginData }),
 		...(ternExecutable === undefined ? {} : { ternExecutable }),
 	};
@@ -168,6 +197,75 @@ async function boundedFile(file: string, limit: number, signal: AbortSignal): Pr
 		signal.throwIfAborted();
 		return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
 	} finally { await handle.close(); }
+}
+
+function roleError(): BridgeError {
+	return new BridgeError("BINDING_ROLE_UNAVAILABLE", "Cannot safely determine the provisioned local roles. Choose --server or --viewer explicitly and inspect that role's private state.");
+}
+
+async function legacyBrokerRole(stateDir: string, signal: AbortSignal): Promise<boolean> {
+	try {
+		await lstat(path.join(stateDir, "server.lock"));
+		await directoryInfo(stateDir, true);
+		const marker = JSON.parse(await boundedFile(path.join(stateDir, "server.lock"), 4096, signal));
+		if (!z.object({ pid: z.number().int().positive(), instance: z.uuid() }).strict().safeParse(marker).success) throw roleError();
+		return true;
+	} catch (error) {
+		if (missing(error)) return false;
+		signal.throwIfAborted();
+		throw roleError();
+	}
+}
+
+/** Existence only: selecting a role must never read a client bearer or signing key. */
+async function provisionedClient(directory: string): Promise<boolean> {
+	try {
+		for (const name of ["identity.json", "client.json"]) {
+			let info;
+			try { info = await lstat(path.join(directory, name)); } catch (error) { if (missing(error)) continue; throw error; }
+			await directoryInfo(directory, true);
+			if (!info.isFile() || info.isSymbolicLink() || !owned(info) || info.nlink !== 1 || info.size > 64 * 1024) throw roleError();
+			return true;
+		}
+		return false;
+	} catch (error) {
+		if (missing(error)) return false;
+		throw roleError();
+	}
+}
+
+async function viewerRole(stateDir: string, signal: AbortSignal, environment: NodeJS.ProcessEnv): Promise<boolean> {
+	if (await provisionedClient(stateDir)) return true;
+	const pluginData = defaultBindingPluginData(environment);
+	try {
+		await directoryInfo(pluginData);
+		if (await provisionedClient(path.join(pluginData, "bridge"))) return true;
+		const saved = z.object({ controlFile: z.string() }).safeParse(JSON.parse(await boundedFile(path.join(pluginData, "config.json"), 64 * 1024, signal)));
+		// Host-side window metadata can name an absent client.json; it is not a client role.
+		if (!saved.success || !absolutePath(saved.data.controlFile) || path.basename(saved.data.controlFile) !== "client.json") throw roleError();
+		return await provisionedClient(path.dirname(saved.data.controlFile));
+	} catch (error) {
+		if (missing(error)) return false;
+		signal.throwIfAborted();
+		throw roleError();
+	}
+}
+
+/** Select once, before any viewer discovery, credential read or admin request. */
+export async function resolveBindingRole(options: BindingCliOptions, stateDir: string, signal: AbortSignal, environment: NodeJS.ProcessEnv = process.env): Promise<"server" | "viewer"> {
+	const server = options.role === "server" || options.stateDir !== undefined;
+	const viewer = options.role === "viewer" || options.control !== undefined || options.pluginData !== undefined || options.ternExecutable !== undefined;
+	if (server && viewer) usage("Server and viewer options cannot be mixed; choose --server or --viewer.");
+	if (viewer) return "viewer";
+	if (process.platform !== "linux") {
+		if (server) throw new BridgeError("UNSUPPORTED_PLATFORM", "Local server administration requires Linux.");
+		return "viewer";
+	}
+	const socket = await hasAdminSocket(stateDir);
+	if (!server && !socket && !await legacyBrokerRole(stateDir, signal)) return "viewer";
+	if (!server && await viewerRole(stateDir, signal, environment)) throw new BridgeError("BINDING_ROLE_AMBIGUOUS", "Both broker and client roles are provisioned. Choose --server or --viewer explicitly; no authority was selected.");
+	if (!socket) throw new BridgeError("ADMIN_UNAVAILABLE", "The local server administrator socket is unavailable. Start or upgrade the broker for this --state-dir (or TERN_OMP_BRIDGE_HOME). No viewer fallback was attempted; use --viewer explicitly only for the paired-client path.");
+	return "server";
 }
 
 export async function resolveBindingMetadata(options: BindingCliOptions, signal: AbortSignal): Promise<{ pluginData: string; ternExecutable: string; endpoint: Endpoint }> {
@@ -238,9 +336,10 @@ async function openContext(executable: string, control: string | undefined, env:
 }
 
 export async function discoverBindingTargets(options: BindingCliOptions, metadata: { pluginData: string; ternExecutable: string }, signal: AbortSignal, environment: NodeJS.ProcessEnv = process.env): Promise<BindingTarget[]> {
+	const pane = options.pane ?? (options.query.verb === "sessions" || options.query.sessionId !== undefined ? "all" : "@focused");
+	if (pane !== "all" && pane !== "@focused" && !paneId(pane)) usage("Viewer --pane must be @focused or a canonical nonnegative safe-integer pane ID");
 	const env = bindingNativeEnvironment(options.control, environment);
 	signal.throwIfAborted();
-	if (options.pane !== "all" && options.pane !== "@focused" && !paneId(options.pane)) throw channelError();
 	if (options.control === undefined && absolutePath(env.TERN_PANE_SOCKET!)) {
 		let socket;
 		try { socket = await lstat(env.TERN_PANE_SOCKET!); } catch { /* Stale context is not permission to use another window. */ }
@@ -262,14 +361,14 @@ export async function discoverBindingTargets(options: BindingCliOptions, metadat
 		const initial = await directoryInfo(directory, true);
 		const request = path.join(directory, "request.json");
 		signal.throwIfAborted();
-		await writeFile(request, JSON.stringify({ schema: 1, pane: options.pane }), { flag: "wx", mode: 0o600, signal });
+		await writeFile(request, JSON.stringify({ schema: 1, pane }), { flag: "wx", mode: 0o600, signal });
 		await protectPrivatePath(request, false, { signal });
 		await openContext(metadata.ternExecutable, options.control, env, nonce, signal);
 		for (;;) {
 			signal.throwIfAborted();
 			const current = await directoryInfo(directory, true);
 			if (initial.dev !== current.dev || initial.ino !== current.ino) throw channelError();
-			const targets = await readBindingTargets(directory, options.pane, signal);
+			const targets = await readBindingTargets(directory, pane, signal);
 			if (targets !== undefined) return targets;
 			await delay(25, undefined, { signal });
 		}
@@ -284,27 +383,58 @@ export function bindingTerminalText(value: string): string {
 	return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, character => character.split("").map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
 }
 
+function publicBinding(binding: BindingState): BindingState {
+	const change = binding.change;
+	return { sessionId: binding.sessionId, clientIds: binding.clientIds, revision: binding.revision,
+		change: change === null ? null : { revision: change.revision, actor: { id: change.actor.id, name: change.actor.name, ...(change.actor.kind === undefined ? {} : { kind: change.actor.kind }) }, previousClientIds: change.previousClientIds, clientIds: change.clientIds, at: change.at } };
+}
+
+function publicDevice(device: DeviceStatus): DeviceStatus {
+	return { id: device.id, name: device.name, platform: device.platform, arch: device.arch, online: device.online };
+}
+
+function bindingSummary(binding: BindingState, devices: readonly DeviceStatus[]): string[] {
+	const text = bindingTerminalText;
+	const lines = [`Binding revision: ${binding.revision}`, binding.clientIds.length ? "Bound clients:" : "Bound clients: none (unbound)"];
+	for (const id of binding.clientIds) {
+		const device = devices.find(candidate => candidate.id === id);
+		lines.push(`  ${text(id)}${device ? `  ${text(device.name)}  ${device.online ? "online" : "offline"}` : "  status unavailable"}`);
+	}
+	const change = binding.change;
+	lines.push(change ? `Last change: revision ${change.revision} by ${text(change.actor.name)} (${text(change.actor.id)})${change.actor.kind === "server-admin" ? " [server-admin]" : ""} at ${text(change.at)}\n  [${change.previousClientIds.map(text).join(", ")}] -> [${change.clientIds.map(text).join(", ")}]` : "Last change: none");
+	return lines;
+}
+
+export function formatAdminBindingReply(json: boolean, reply: AdminReply): string {
+	const text = bindingTerminalText;
+	if (reply.op === "sessions") {
+		const sessions = reply.sessions.map(session => ({ sessionId: session.sessionId, panes: session.panes }));
+		if (json) return text(JSON.stringify(sessions));
+		return sessions.length ? `Server administrator: live OMP sessions\n${sessions.map(session => `  ${text(session.sessionId)}  server-native panes: ${session.panes.length ? session.panes.map(text).join(", ") : "not reported"}`).join("\n")}` : "Server administrator: no live OMP sessions.";
+	}
+	if (reply.op === "list") {
+		const devices = reply.devices.filter(device => device.online).map(publicDevice);
+		if (json) return text(JSON.stringify(devices));
+		return devices.length ? `Server administrator: online registered clients\n${devices.map(device => `  ${text(device.id)}  ${text(device.name)}  online  ${text(device.platform)}/${text(device.arch)}`).join("\n")}` : "Server administrator: no online registered clients.";
+	}
+	const { snapshot } = reply;
+	const report = { sessionId: snapshot.sessionId, panes: snapshot.panes, source: "server-admin" as const, binding: publicBinding(snapshot.binding), devices: snapshot.devices.map(publicDevice) };
+	if (json) return text(JSON.stringify(report));
+	return [`Session ${text(report.sessionId)} (server-native panes: ${report.panes.length ? report.panes.map(text).join(", ") : "not reported"})`, "Source: server-admin (local OS account authorization)", ...bindingSummary(report.binding, report.devices)].join("\n");
+}
+
 export function formatBindingReports(options: Pick<BindingCliOptions, "query" | "json">, reports: readonly BindingReport[]): string {
 	if (options.query.verb !== "sessions" && reports.length !== 1) throw new BridgeError("INVALID_BINDING_REPORT", "Expected exactly one confirmed session report.");
 	// Explicit projection is also a guard against future private engine fields leaking.
 	const publicReports = reports.map(report => ({
 		pane: report.pane, sessionId: report.sessionId, device: { id: report.device.id, name: report.device.name },
-		binding: { sessionId: report.binding.sessionId, clientIds: report.binding.clientIds, revision: report.binding.revision,
-			change: report.binding.change === null ? null : { revision: report.binding.change.revision, actor: { id: report.binding.change.actor.id, name: report.binding.change.actor.name }, previousClientIds: report.binding.change.previousClientIds, clientIds: report.binding.change.clientIds, at: report.binding.change.at } },
-		devices: report.devices.map(device => ({ id: device.id, name: device.name, platform: device.platform, arch: device.arch, online: device.online })),
+		binding: publicBinding(report.binding), devices: report.devices.map(publicDevice),
 	}));
 	if (options.json) return bindingTerminalText(JSON.stringify(options.query.verb === "sessions" ? publicReports : publicReports[0]));
 	if (!publicReports.length) return "No eligible OMP sessions in the selected window.";
 	const text = bindingTerminalText;
 	return publicReports.map(report => {
-		const lines = [`Session ${text(report.sessionId)} (pane ${text(report.pane)})`, `This device: ${text(report.device.name)} (${text(report.device.id)})`, `Binding revision: ${report.binding.revision}`];
-		lines.push(report.binding.clientIds.length ? "Bound clients:" : "Bound clients: none (unbound)");
-		for (const id of report.binding.clientIds) {
-			const device = report.devices.find(candidate => candidate.id === id);
-			lines.push(`  ${text(id)}${device ? `  ${text(device.name)}  ${device.online ? "online" : "offline"}` : "  status unavailable"}`);
-		}
-		const change = report.binding.change;
-		lines.push(change ? `Last change: revision ${change.revision} by ${text(change.actor.name)} (${text(change.actor.id)}) at ${text(change.at)}\n  [${change.previousClientIds.map(text).join(", ")}] -> [${change.clientIds.map(text).join(", ")}]` : "Last change: none");
+		const lines = [`Session ${text(report.sessionId)} (pane ${text(report.pane)})`, `This device: ${text(report.device.name)} (${text(report.device.id)})`, ...bindingSummary(report.binding, report.devices)];
 		if (options.query.verb === "list") {
 			lines.push("Paired clients:");
 			for (const device of report.devices) lines.push(`  ${text(device.id)}  ${text(device.name)}  ${device.online ? "online" : "offline"}  ${report.binding.clientIds.includes(device.id) ? "bound" : "unbound"}`);
@@ -315,22 +445,26 @@ export function formatBindingReports(options: Pick<BindingCliOptions, "query" | 
 }
 
 export async function bindingCommand(options: BindingCliOptions): Promise<string> {
-	// Validate scope before reading credentials or creating a request directory.
-	bindingNativeEnvironment(options.control);
 	const cancelled = new AbortController();
 	const signal = AbortSignal.any([cancelled.signal, AbortSignal.timeout(DEADLINE_MS)]);
 	const interrupt = () => { process.exitCode = 130; cancelled.abort(new BridgeError("CANCELLED", "Binding command interrupted; nothing was replayed.")); };
 	const terminate = () => { process.exitCode = 143; cancelled.abort(new BridgeError("CANCELLED", "Binding command terminated; nothing was replayed.")); };
 	process.once("SIGINT", interrupt);
 	process.once("SIGTERM", terminate);
+	let role: "server" | "viewer" | undefined;
 	try {
+		const stateDir = options.stateDir ?? defaultStateDir();
+		role = await resolveBindingRole(options, stateDir, signal);
+		if (role === "server") return formatAdminBindingReply(options.json, await runAdminBinding(options.query, options.pane, stateDir, signal));
+		// Validate viewer scope before reading its credentials or creating a request directory.
+		bindingNativeEnvironment(options.control);
 		const metadata = await resolveBindingMetadata(options, signal);
 		const targets = await discoverBindingTargets(options, metadata, signal);
 		return formatBindingReports(options, await runBinding(options.query, targets, metadata.endpoint, signal));
 	} catch (error) {
 		if (error instanceof BridgeError) throw error;
 		if (signal.aborted) throw new BridgeError(cancelled.signal.aborted ? "CANCELLED" : "BINDING_TIMEOUT", "Binding command stopped before a confirmed result; inspect status for the original session before retrying. Nothing was replayed.");
-		throw new BridgeError("BINDING_UNAVAILABLE", "Binding command failed; check the local plugin, client connection, and selected window.");
+		throw new BridgeError("BINDING_UNAVAILABLE", role === "server" ? "Server binding command failed; inspect the local broker and its private administrator socket. No viewer fallback was attempted." : "Binding command failed; check the local plugin, client connection, and selected window.");
 	} finally {
 		process.off("SIGINT", interrupt);
 		process.off("SIGTERM", terminate);

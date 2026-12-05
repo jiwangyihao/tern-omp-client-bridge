@@ -141,7 +141,7 @@ export interface BrokerApi {
 	openDraft(sessionId: string, draftToken: string, handlers: { onDestination(destination: DraftDestination | undefined): void; onIntent(intent: DraftIntent): void; onError(error: Error): void }): DraftChannel;
 	claimIntent(id: string, sessionId: string, draftToken: string, destinationId: string): Promise<UiClaim>;
 	finishIntent(id: string, error?: string): Promise<void>;
-	watch(sessionId: string, onState: (state: ServerState) => void, onError?: (error: Error) => void, onBackgroundResult?: (event: BackgroundResult) => void): () => void;
+	watch(sessionId: string, onState: (state: ServerState) => void, onError?: (error: Error) => void, onBackgroundResult?: (event: BackgroundResult) => void, registerMainSession?: boolean): () => void;
 	closeContext(sessionId: string, contextId: string): Promise<void>;
 	close(): void;
 }

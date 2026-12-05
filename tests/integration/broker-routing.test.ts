@@ -7,6 +7,9 @@ import { z } from "zod";
 import { startBroker } from "../../src/broker.ts";
 import { BrokerClient } from "../../src/broker-client.ts";
 import { runBinding } from "../../src/binding-command.ts";
+import { adminRequest } from "../../src/admin-socket.ts";
+import type { AdminRequest, AdminSnapshot } from "../../src/admin-protocol.ts";
+import { SERVER_ADMIN_ACTOR } from "../../src/protocol.ts";
 import { startClientService, type ClientService } from "../../src/client.ts";
 import { loadClientIdentity, signIdentity, type Endpoint } from "../../src/config.ts";
 import { CaptureResultSchema, ExecuteRequestSchema, LocalUiStateSchema, NativePanelSnapshotSchema, PanelStateSchema, TransferStatusSchema, UiIntentReceiptSchema } from "../../src/schemas.ts";
@@ -227,6 +230,84 @@ test("paired peers keep call receipts, handles, updates and disposal on their or
 		expect(actions.sort()).toEqual(["other:close", "owner:close"]);
 	} finally { release.resolve(); try { await f.close(); } finally { owner.close(); other.close(); } }
 }, 30000);
+
+test.skipIf(process.platform !== "linux")("the private admin listener and paired viewer share one CAS, one watch stream, and distinct audit actors", async () => {
+	const f = await fixture(2);
+	const call = (input: AdminRequest) => adminRequest(join(f.root, "server"), input, AbortSignal.timeout(5000));
+	const target = { sessionId: "conversation" };
+	const inspect = async () => {
+		const r = await call({ op: "status", target });
+		if (r.op !== "status") throw Error("missing admin status");
+		return r.snapshot;
+	};
+	const set = (s: AdminSnapshot, clientIds: string[]): AdminRequest => ({ op: "set", target, sessionId: target.sessionId,
+		expectedRevision: s.binding.revision, serverInstance: s.serverInstance, lease: s.lease, clientIds });
+	let other: PairedFixture | undefined;
+	try {
+		const [viewer, laptop] = f.clients;
+		const view = await resolveView(viewer!, f.broker, "real-viewer");
+		const a = (await ui(viewer!.endpoint, "/v1/state", LocalUiStateSchema)).device.id;
+		const b = (await ui(laptop!.endpoint, "/v1/state", LocalUiStateSchema)).device.id;
+		const stale = await inspect();
+		await bind(viewer!, f.broker, view.viewId, [a], 0);
+		await expect(call(set(stale, [b]))).rejects.toMatchObject({ code: "STALE_BINDING" });
+		const next = await inspect();
+		expect(next.binding.change?.actor).toMatchObject({ id: a });
+		const write = set(next, [a, b]);
+		// Even a holder of the normal server bearer or a genuinely signed client cannot route this command there.
+		const tcp = await fetch(f.server.endpoint.url + "/v1/admin", { method: "POST", headers: { authorization: `Bearer ${f.server.endpoint.token}` }, body: JSON.stringify(write) });
+		expect(tcp.status).toBe(404);
+		other = await paired(f.server.endpoint, join(f.root, "other-peer"));
+		await expect(other.peer.request("admin.set", write)).rejects.toMatchObject({ code: "UNSUPPORTED_METHOD" });
+		expect((await inspect()).binding.revision).toBe(1);
+		const changed = Promise.withResolvers<void>();
+		const unwatch = f.broker.watch(target.sessionId, state => { if (state.binding.change?.actor.kind === "server-admin") changed.resolve(); });
+		try {
+			const result = await call(write);
+			expect(result).toMatchObject({ op: "set", snapshot: { binding: { revision: 2, change: { actor: SERVER_ADMIN_ACTOR, previousClientIds: [a] } } } });
+			await changed.promise;
+			const uiState = await stateWhen(viewer!, s => s.views[view.viewId]?.state.binding.revision === 2);
+			expect(uiState.views[view.viewId]!.state.binding.change?.actor).toEqual(SERVER_ADMIN_ACTOR);
+			await bind(viewer!, f.broker, view.viewId, [b], 2);
+			expect((await inspect()).binding).toMatchObject({ revision: 3, clientIds: [b], change: { actor: { id: a }, previousClientIds: [a, b].sort() } });
+		} finally { unwatch(); }
+	} finally { other?.close(); await f.close(); }
+}, 15000);
+
+test.skipIf(process.platform !== "linux")("only live main sessions are addressable: aliases, passive observers and prior broker generations grant nothing", async () => {
+	const root = await mkdtemp(join(tmpdir(), "admin-broker-"));
+	let server = await startBroker({ stateDir: root });
+	let host = new BrokerClient({ endpoint: server.endpoint });
+	let peer: PairedFixture | undefined;
+	const call = (input: AdminRequest) => adminRequest(root, input, AbortSignal.timeout(5000));
+	async function watch(id: string, main: boolean) {
+		const ready = Promise.withResolvers<void>();
+		const stop = host.watch(id, () => ready.resolve(), undefined, undefined, main);
+		await ready.promise;
+		return stop;
+	}
+	try {
+		await host.state("http-read");
+		await watch("passive-only", false);
+		await expect(call({op: "sessions"})).resolves.toEqual({op: "sessions", sessions: []});
+		for (const id of ["http-read", "passive-only"]) await expect(call({op: "status", target: {sessionId: id}})).rejects.toMatchObject({code: "SESSION_NOT_FOUND"});
+		await watch("headless", true);
+		const result = await call({op: "status", target: {sessionId: "headless"}});
+		if (result.op !== "status") throw Error("live main session not found");
+		peer = await paired(server.endpoint, join(root, "paired"));
+		const write = { op: "set", target: {sessionId: "headless"}, sessionId: "headless", serverInstance: result.snapshot.serverInstance,
+			lease: result.snapshot.lease, expectedRevision: 0, clientIds: [peer.clientId] } satisfies AdminRequest;
+		await call(write);
+		host.close(); peer.close(); peer = undefined; await server.close();
+		server = await startBroker({ stateDir: root }); host = new BrokerClient({ endpoint: server.endpoint });
+		await watch("headless", true);
+		await expect(call(write)).rejects.toMatchObject({code: "STALE_ADMIN_TARGET"});
+		expect(await call({op: "status", target: {sessionId: "headless"}})).toMatchObject({ snapshot: {binding: {revision: 0, clientIds: [], change: null}} });
+		peer = await paired(server.endpoint, join(root, "paired"));
+		expect(write.clientIds).toEqual([peer.clientId]);
+		expect((await host.state("headless")).binding.clientIds).toEqual([]); // Reconnecting an identity is not reauthorization.
+	} finally { host.close(); peer?.close(); await server.close(); await rm(root, {recursive: true, force: true}); }
+}, 15000);
 
 async function finishNextResolve(broker: BrokerClient, draft: DraftFixture): Promise<void> {
 	const intent = await draft.intent();

@@ -17,7 +17,8 @@ import { BINDING_HELP, bindingCommand, bindingTerminalText, parseBindingArgument
 const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
 
   binding status|list|sessions|bind CLIENT_ID|unbind CLIENT_ID|switch CLIENT_ID|clear
-          [--pane ID|@focused] [--session OMP_ID] [--control SOCKET_OR_PORT]
+          [--server | --viewer] [--state-dir ABS_PATH] [--pane ID|@focused]
+          [--session OMP_ID] [--control SOCKET_OR_PORT]
           [--plugin-data ABS_PATH] [--tern-executable ABS_PATH] [--json]
   setup --host SSH_ALIAS --plugin-data PATH --package-root PATH
         [--remote-root POSIX_PATH] [--agent-dir POSIX_PATH] [--tern-dir POSIX_PATH]

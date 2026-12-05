@@ -46,12 +46,17 @@ _Avoid_: current machine, last connected client, active window.
 A device in the session binding. It need not be online, be the current viewer,
 or be the target of a given invocation.
 
+**Server binding administrator**:
+The local broker OS principal authorized to manage live session bindings on the
+agent host. This role is not a paired client device or an individual login identity.
+
 **Switch actor**:
-The Tern client that originates a human binding change, with its paired identity
-and display name. A shared server-side username does not identify this actor.
+The source of a binding change: either the initiating Tern client's signed device
+identity or the local server binding administrator. Never infer it from a shared
+SSH username, network address, pane, or display name.
 
 **Binding change**:
-An addition to or removal from a session's bound devices, attributable to the human's Tern client.
+An addition to, removal from, or replacement of a session's authorized device set, attributed to its switch actor.
 _Avoid_: reconnect, focus change.
 
 **Invocation target**:

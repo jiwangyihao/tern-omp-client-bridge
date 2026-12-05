@@ -10,10 +10,12 @@ import { assertSupportedRuntime, authorized, defaultStateDir, protectPrivatePath
 import { failure } from "./json.ts";
 import { BridgeError, PROTOCOL_VERSION, type DeviceDescriptor, type ExecuteRequest, type ExecutionOptions, type InvocationTarget, type ToolResult } from "./protocol.ts";
 import { ClientResources } from "./resources/index.ts";
-import { DeviceDescriptorSchema, EndpointSchema, IdentifierSchema, InvocationSchema, PanelCloseSchema, PanelPublishSchema, PanelRouteIdSchema, ToolResultSchema, UiIntentSchema } from "./schemas.ts";
+import { DeviceDescriptorSchema, EndpointSchema, IdentifierSchema, InvocationSchema, PanelCloseSchema, PanelPublishSchema, PanelRouteIdSchema, ServerPaneIdSchema, ToolResultSchema, UiIntentSchema } from "./schemas.ts";
 import { SessionBindings } from "./session-bindings.ts";
 import { UploadStore } from "./uploads.ts";
 import { RpcPeer, TRANSPORT_PROBE_INTERVAL_MS, TRANSPORT_PROBE_TIMEOUT_MS, TransportHeartbeatSchema, type RpcContext } from "./wire.ts";
+import { handleAdminBinding, type LiveRegistration } from "./admin-bindings.ts";
+import { prepareAdminStateDirectory, startAdminSocket } from "./admin-socket.ts";
 
 const RegistrationSchema = z.object({ device: DeviceDescriptorSchema, publicKey: z.string().max(4096), signature: z.string().max(1024) });
 const ClaimSchema = z.object({ id: IdentifierSchema, sessionId: IdentifierSchema, draftToken: IdentifierSchema, destinationId: IdentifierSchema });
@@ -29,8 +31,8 @@ const NativeErrorSchema = z.object({ code: z.string() });
 const DraftUpdateSchema = z.object({ kind: z.literal("update"), draftToken: IdentifierSchema }).strict();
 interface Drain { promise: Promise<void>; resolve(): void; reject(reason: unknown): void }
 interface ClientData { role: "client"; nonce: string; peer?: RpcPeer; device?: DeviceDescriptor; ready: boolean; timer?: NodeJS.Timeout; probe?: string; drain?: Drain }
-interface WatchData { role: "watch"; sessionId: string; drain?: Drain }
-interface DraftData { role: "draft"; id: string; sessionId: string; draftToken: string; drain?: Drain }
+interface WatchData { role: "watch"; sessionId: string; registration?: LiveRegistration; drain?: Drain }
+interface DraftData { role: "draft"; id: string; sessionId: string; draftToken: string; registration: LiveRegistration; drain?: Drain }
 type SocketData = ClientData | WatchData | DraftData;
 type Socket = ServerWebSocket<SocketData>;
 interface Intent { readonly id: string; readonly clientId: string; readonly input: UiIntentInput; readonly destinationId: string; readonly sessionId: string; readonly draftToken: string; readonly expiresAt: number; phase: "pending" | "claimed" | "finished"; handedOff?: boolean }
@@ -38,6 +40,11 @@ interface UploadOwner { readonly clientId: string; readonly view: ResolvedView }
 interface PanelRecord { readonly clientId: string; state: PanelState; snapshot?: NativePanelSnapshot; expiresAt: number }
 interface Context { readonly sessionId: string; readonly clients: Set<string>; closing?: Promise<void> }
 interface Call { readonly target: InvocationTarget; readonly controller: AbortController; phase: "running" | "completed" | "failed" | "cancelled" | "unknown"; error?: string; native?: ExecuteRequest }
+
+function liveRegistration(sessionId: string, url: URL): LiveRegistration {
+	const pane = url.searchParams.get("pane");
+	return { sessionId, lease: crypto.randomUUID(), ...(pane === null ? {} : { pane: ServerPaneIdSchema.parse(pane) }) };
+}
 
 /** Session routing and receipt ownership live on the agent host; execution stays on the selected client. */
 class Broker {
@@ -59,6 +66,7 @@ class Broker {
 	readonly #instance = crypto.randomUUID();
 	readonly #expiry: NodeJS.Timeout;
 	#server?: Server<SocketData>;
+	#admin?: Awaited<ReturnType<typeof startAdminSocket>>;
 	#closed = false;
 	#close?: Promise<void>;
 	#ownsLock = false;
@@ -70,8 +78,11 @@ class Broker {
 	}
 
 	async start(port: number): Promise<Endpoint> {
-		await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-		await protectPrivatePath(this.stateDir, true);
+		if (process.platform === "linux") prepareAdminStateDirectory(this.stateDir);
+		else {
+			await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+			await protectPrivatePath(this.stateDir, true);
+		}
 		try { await writeFile(path.join(this.stateDir, "server.lock"), JSON.stringify({ pid: process.pid, instance: this.#instance }), { flag: "wx", mode: 0o600 }); }
 		catch (error) {
 			if (NativeErrorSchema.safeParse(error).data?.code === "EEXIST") throw new BridgeError("BROKER_LOCKED", "A broker owns this state directory. Stop it first; after an unclean shutdown inspect server.lock and remove it only after verifying its process has exited.");
@@ -100,6 +111,14 @@ class Broker {
 				close: socket => this.#disconnected(socket),
 			},
 		});
+		if (process.platform === "linux") {
+			const live = () => this.#liveRegistrations();
+			const broadcast = (sessionId: string) => this.#broadcast(sessionId);
+			this.#admin = await startAdminSocket(this.stateDir, request => {
+				if (this.#closed) throw new BridgeError("BRIDGE_CLOSED", "The broker is shutting down.");
+				return handleAdminBinding(request, live, this.#instance, this.#bindings, broadcast);
+			});
+		}
 		const endpoint: Endpoint = { url: `http://127.0.0.1:${this.#server.port}`, token: this.#token, pid: process.pid };
 		await writePrivateJson(path.join(this.stateDir, "server.json"), endpoint);
 		return endpoint;
@@ -241,6 +260,13 @@ class Broker {
 		return panel.state;
 	}
 
+	*#liveRegistrations(): IterableIterator<LiveRegistration> {
+		// Read the live channels, never the historical membership table or GET /v1/state.
+		for (const socket of this.#sockets) {
+			const { data } = socket;
+			if (socket.readyState === 1 && data.role !== "client" && data.registration) yield data.registration;
+		}
+	}
 	#state(sessionId: string): ServerState { return { serverInstance: this.#instance, binding: this.#bindings.state(sessionId), devices: this.#bindings.devices() }; }
 	#watchState(socket: Socket, sessionId: string): void {
 		void this.#send(socket, { kind: "state", state: this.#state(sessionId) }).catch(() => socket.close(1011, "State delivery interrupted"));
@@ -469,13 +495,14 @@ class Broker {
 			}
 			if (request.method === "GET" && url.pathname === "/v1/watch") {
 				const sessionId = IdentifierSchema.parse(url.searchParams.get("sessionId"));
-				if (server.upgrade(request, { data: { role: "watch", sessionId } })) return;
+				const main = url.searchParams.get("owner") === "main";
+				if (server.upgrade(request, { data: { role: "watch", sessionId, ...(main ? { registration: liveRegistration(sessionId, url) } : {}) } })) return;
 				return new Response("WebSocket upgrade required", { status: 426 });
 			}
 			if (request.method === "GET" && url.pathname === "/v1/draft") {
 				const sessionId = IdentifierSchema.parse(url.searchParams.get("sessionId"));
 				const draftToken = IdentifierSchema.parse(url.searchParams.get("draftToken"));
-				if (server.upgrade(request, { data: { role: "draft", id: randomBytes(24).toString("base64url"), sessionId, draftToken } })) return;
+				if (server.upgrade(request, { data: { role: "draft", id: randomBytes(24).toString("base64url"), sessionId, draftToken, registration: liveRegistration(sessionId, url) } })) return;
 				return new Response("WebSocket upgrade required", { status: 426 });
 			}
 			if (request.method === "GET" && url.pathname === "/v1/panels") {
@@ -560,7 +587,7 @@ class Broker {
 			const results = await Promise.allSettled([...this.#contexts].map(([id, context]) => this.#closeContext(context.sessionId, id)));
 			for (const socket of this.#sockets) { if (socket.data.role === "client") socket.data.peer?.close(); socket.close(1001, "Broker stopped"); }
 			await this.#server?.stop(true);
-			const uploadCleanup = await Promise.allSettled([this.#uploads.close()]);
+			const cleanup = await Promise.allSettled([this.#admin?.close(), this.#uploads.close()]);
 			if (this.#ownsLock) {
 				try {
 					const file = path.join(this.stateDir, "server.json");
@@ -570,7 +597,7 @@ class Broker {
 				const lock = LockSchema.parse(JSON.parse(await readFile(path.join(this.stateDir, "server.lock"), "utf8")));
 				if (lock.instance === this.#instance) await rm(path.join(this.stateDir, "server.lock"));
 			}
-			const errors = [...results, ...uploadCleanup].flatMap(result => result.status === "rejected" ? [result.reason] : []);
+			const errors = [...results, ...cleanup].flatMap(result => result.status === "rejected" ? [result.reason] : []);
 			if (errors.length) throw new AggregateError(errors, "Broker stopped with client cleanup errors");
 		})();
 		return this.#close;

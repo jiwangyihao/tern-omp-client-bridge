@@ -58,7 +58,7 @@ export function bindingDescription(state: ServerState): string {
 		return device ? `${id} (${quotedLabel(device.name)}; ${device.platform}; ${device.online ? "online" : "offline"})` : `${id} (unavailable)`;
 	}).join(", ") || "unbound";
 	const change = state.binding.change;
-	const actor = change ? `; changed by ${quotedLabel(change.actor.name)} (${change.actor.id}) from ${change.previousClientIds.join(", ") || "unbound"}` : "";
+	const actor = change ? `; changed by ${change.actor.kind === "server-admin" ? "local server administrator" : quotedLabel(change.actor.name)} (${change.actor.id}) from ${change.previousClientIds.join(", ") || "unbound"}` : "";
 	const selection = clientIds.length > 1 ? " Every client invocation, including handle operations, requires one explicit clientId even when only one device is online." : "";
 	return `Client target: ${target}${actor}; revision ${state.binding.revision}.${selection} Agent host remains the default for eval/bash. Client resources use client:///absolute/path; copy complete snapshot headers verbatim, including provenance query and hash.`;
 }
@@ -204,7 +204,7 @@ export function installClientBridge(api: ExtensionAPI, broker: BrokerApi): void 
 			activeIdentity = identity;
 			unwatch = broker.watch(identity.sessionId, acceptState, error => {
 				if (!closed && owner === activation) ctx.ui.setStatus("client-bridge", `Client bridge unavailable: ${error.message}; agent host tools remain available`);
-			}, event => { if (owner === activation) background.receive(event); });
+			}, event => { if (owner === activation) background.receive(event); }, ctx.agent.kind === "main");
 		} catch (error) {
 			ctx.ui.setStatus("client-bridge", `Client bridge unavailable: ${error instanceof Error ? error.message : String(error)}; agent host tools remain available`);
 		}

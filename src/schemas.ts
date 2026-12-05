@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { z } from "zod";
-import { MAX_BOUND_CLIENTS } from "./protocol.ts";
+import { MAX_BOUND_CLIENTS, SERVER_ADMIN_ACTOR } from "./protocol.ts";
 
 export const IdentifierSchema = z.string().min(1).max(256);
 export const ClientIdSchema = IdentifierSchema.regex(/^[A-Za-z0-9_-]+$/);
-const ClientIdsSchema = z.array(ClientIdSchema).max(MAX_BOUND_CLIENTS).refine(ids => new Set(ids).size === ids.length, "Duplicate client IDs");
+export const ClientIdsSchema = z.array(ClientIdSchema).max(MAX_BOUND_CLIENTS).refine(ids => new Set(ids).size === ids.length, "Duplicate client IDs");
+/** Host-native Tern pane ID: preserve the decimal spelling without JS-number rounding. */
+export const ServerPaneIdSchema = z.string().regex(/^(?:0|[1-9][0-9]{0,19})$/).refine(id => id.length < 20 || id <= "18446744073709551615");
 export const DeviceDescriptorSchema = z.object({
 	id: ClientIdSchema,
 	name: z.string().min(1).max(128).regex(/^[^\x00-\x1f\x7f]+$/),
@@ -12,8 +14,11 @@ export const DeviceDescriptorSchema = z.object({
 	arch: z.string().min(1).max(32),
 });
 export const DeviceStatusSchema = DeviceDescriptorSchema.extend({ online: z.boolean() });
+// Older v3 client services discard the extra kind on their local UI snapshots.
+export const ServerAdminActorSchema = z.object({ id: z.literal(SERVER_ADMIN_ACTOR.id), name: z.literal(SERVER_ADMIN_ACTOR.name), kind: z.literal("server-admin").default("server-admin") });
+export const ClientActorSchema = z.object({ id: ClientIdSchema, name: z.string(), kind: z.literal("client").optional() });
 export const BindingChangeSchema = z.object({
-	revision: z.number().int().nonnegative(), actor: z.object({ id: IdentifierSchema, name: z.string() }),
+	revision: z.number().int().nonnegative(), actor: z.union([ServerAdminActorSchema, ClientActorSchema]),
 	previousClientIds: ClientIdsSchema, clientIds: ClientIdsSchema, at: z.string(),
 });
 export const BindingStateSchema = z.object({ sessionId: IdentifierSchema, clientIds: ClientIdsSchema, revision: z.number().int().nonnegative(), change: BindingChangeSchema.nullable() });

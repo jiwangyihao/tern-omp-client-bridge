@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 function required(key: string): string {
 	const value = process.env[key];
@@ -34,6 +35,15 @@ assert.equal(control, join(root, "run", "control.sock"));
 assert.equal(process.env.TERN_DAEMON_SOCKET, join(root, "run", "daemon.sock"));
 assert.equal(process.cwd(), root, "Native acceptance must run in its private working directory");
 assert.ok(isAbsolute(executable) && isAbsolute(runtime));
-for (const key of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TERN_PANE", "TERN_PANE_SOCKET", "TERN_WINDOW_KEY", "TERN_WINDOW_SOCKET"]) {
+const nativeSession = process.argv[1] === fileURLToPath(new URL("./native-binding-session.ts", import.meta.url));
+export const serverPane = nativeSession ? required("TERN_PANE") : undefined;
+if (nativeSession) {
+	assert.equal(process.env.TERM_PROGRAM, "tern", "The native fixture must receive its actual private Tern shell environment");
+	assert.ok(/^(0|[1-9][0-9]*)$/.test(serverPane!) && BigInt(serverPane!) <= 18_446_744_073_709_551_615n,
+		"The native fixture requires its actual canonical uint64 TERN_PANE");
+} else {
+	assert.equal(process.env.TERN_PANE, undefined, "The acceptance worker must not inherit a production Tern pane");
+}
+for (const key of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TERN_PANE_SOCKET", "TERN_WINDOW_KEY", "TERN_WINDOW_SOCKET"]) {
 	assert.equal(process.env[key], undefined, `${key} must not be inherited from a real Tern/SSH session`);
 }

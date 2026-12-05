@@ -30,3 +30,7 @@ background output and native lifecycle handles retain their original owner.
   host cannot infer the switch actor from a shared SSH username or public IP.
 - Binding changes must be ordered and attributable so simultaneous viewers do
   not silently disagree about the target.
+
+[ADR 0005](0005-local-server-binding-administrator.md) extends the actor rule
+with a distinct local server administrator. The session scope, revision ordering,
+and per-invocation ownership decisions above remain in force.

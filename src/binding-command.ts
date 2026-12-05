@@ -39,13 +39,14 @@ async function request<T>(endpoint: Endpoint, signal: AbortSignal, schema: z.Zod
 	return result.data;
 }
 
-function membership(query: BindingQuery, view: ResolvedView): readonly string[] {
-	const { clientIds } = view.state.binding;
+/** Both entry points apply identical membership rules before their single CAS. */
+export function desiredBindingClientIds(query: BindingQuery, binding: BindingState, devices: readonly DeviceStatus[]): readonly string[] {
+	const { clientIds } = binding;
 	if (query.verb === "clear") return [];
 	const id = query.clientId;
 	if (!id) throw new BridgeError("CLIENT_ID_REQUIRED", "Specify an exact client ID from binding list.");
 	const member = clientIds.includes(id);
-	const device = view.state.devices.find(candidate => candidate.id === id);
+	const device = devices.find(candidate => candidate.id === id);
 	if (!device && !member) throw new BridgeError("UNKNOWN_CLIENT", "Unknown client ID; use binding list, not a display name.");
 	if (query.verb === "unbind") return clientIds.filter(current => current !== id);
 	if (!member && !device?.online) throw new BridgeError("CLIENT_OFFLINE", "An offline client cannot be newly bound.");
@@ -114,7 +115,7 @@ export async function runBinding(query: BindingQuery, targets: readonly BindingT
 	if (matches.length !== 1) throw new BridgeError("AMBIGUOUS_PANE", "More than one pane matches. Select an exact --pane from binding sessions.");
 	const { pane, view } = matches[0]!;
 	if (query.verb === "status" || query.verb === "list") return [report(pane, view)];
-	const clientIds = membership(query, view);
+	const clientIds = desiredBindingClientIds(query, view.state.binding, view.state.devices);
 	const { viewId, sessionId, draftToken, destinationId } = view;
 	try {
 		// One CAS even for a no-op. A stale revision is not permission to recompute and retry.

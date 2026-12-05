@@ -1716,7 +1716,17 @@ local function addDeviceField(model, viewId, view)
 	if disclosure and disclosure.viewId == viewId then
 		if selection.available and sameSnapshot(disclosure.selection, selection) then model.disclosure = disclosure else disclosure = nil end
 	end
-	addRow(model, { id = "agent-caption", label = "Agent devices", text = meta })
+	local change = view and view.state.binding and view.state.binding.change
+	local actor = type(change) == "table" and change.actor
+	if type(actor) == "table" then
+		-- Older protocol-3 client services preserve id/name but strip the discriminator.
+		if actor.id == "server-admin:local" and actor.name == "Local server administrator" then
+			meta ..= " · Changed by server administrator"
+		elseif validDeviceId(actor.id) then
+			meta ..= " · Changed by client " .. singleLine(actor.name, actor.id)
+		end
+	end
+	addRow(model, { id = "agent-caption", label = "Agent devices", text = cardText(meta) })
 	addRow(model, { id = "agent", text = cardText(name, "Unavailable device"), actions = {
 		{ id = "toggle", label = model.disclosure and "Close" or "Change", disabled = not selection.available },
 	} })

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { BackgroundResult, BrokerApi, DraftChannel, DraftDestination, ServerState, UiClaim } from "./api.ts";
 import { defaultStateDir, readEndpoint, type Endpoint } from "./config.ts";
 import { BridgeError, type ToolName, type ToolParameters, type ToolResult } from "./protocol.ts";
-import { BackgroundResultSchema, DraftDestinationSchema, DraftIntentSchema, IdentifierSchema, ServerStateSchema, ToolResultSchema, UiClaimSchema } from "./schemas.ts";
+import { BackgroundResultSchema, DraftDestinationSchema, DraftIntentSchema, IdentifierSchema, ServerPaneIdSchema, ServerStateSchema, ToolResultSchema, UiClaimSchema } from "./schemas.ts";
 import { JsonLineDecoder } from "./wire.ts";
 import { z } from "zod";
 
@@ -15,6 +15,13 @@ const StreamFrame = z.discriminatedUnion("kind", [
 ]);
 const WatchFrame = z.discriminatedUnion("kind", [z.object({ kind: z.literal("state"), state: ServerStateSchema }), z.object({ kind: z.literal("background"), event: BackgroundResultSchema })]);
 const DraftFrame = z.discriminatedUnion("kind", [z.object({ kind: z.literal("destination"), destination: DraftDestinationSchema }), z.object({ kind: z.literal("intent"), intent: DraftIntentSchema })]);
+
+/** Tern's host-side pane identifier, not the viewer's packed Luau pane number. */
+function attachHostPane(url: URL): void {
+	if (process.env.TERM_PROGRAM !== "tern" && !process.env.TERN_PANE_SOCKET) return;
+	const pane = ServerPaneIdSchema.safeParse(process.env.TERN_PANE);
+	if (pane.success) url.searchParams.set("pane", pane.data);
+}
 
 export class BrokerClient implements BrokerApi {
 	readonly #stateDir: string;
@@ -100,6 +107,7 @@ export class BrokerClient implements BrokerApi {
 				if (stopped || this.#closed) return;
 				const url = new URL("/v1/draft", endpoint.url);
 				url.protocol = "ws:"; url.searchParams.set("sessionId", sessionId); url.searchParams.set("draftToken", token);
+				attachHostPane(url);
 				const initialToken = token;
 				const owner = new WebSocket(url, { headers: { authorization: `Bearer ${endpoint.token}` } });
 				socket = owner;
@@ -142,7 +150,7 @@ export class BrokerClient implements BrokerApi {
 		} };
 	}
 
-	watch(sessionId: string, onState: (state: ServerState) => void, onError?: (error: Error) => void, onBackgroundResult?: (event: BackgroundResult) => void): () => void {
+	watch(sessionId: string, onState: (state: ServerState) => void, onError?: (error: Error) => void, onBackgroundResult?: (event: BackgroundResult) => void, registerMainSession = false): () => void {
 		let stopped = false;
 		let socket: WebSocket | undefined;
 		let reconnect: NodeJS.Timeout | undefined;
@@ -152,6 +160,7 @@ export class BrokerClient implements BrokerApi {
 				const endpoint = await this.#endpoint();
 				if (stopped || this.#closed) return;
 				const url = new URL("/v1/watch", endpoint.url); url.protocol = "ws:"; url.searchParams.set("sessionId", sessionId);
+				if (registerMainSession) { url.searchParams.set("owner", "main"); attachHostPane(url); }
 				const owner = new WebSocket(url, { headers: { authorization: `Bearer ${endpoint.token}` } });
 				socket = owner;
 				owner.addEventListener("message", event => {

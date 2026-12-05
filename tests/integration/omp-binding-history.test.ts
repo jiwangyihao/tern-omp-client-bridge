@@ -5,6 +5,7 @@ import { convertToLlm, normalizeCustomMessagePayload } from "@oh-my-pi/pi-coding
 import type { ServerState } from "../../src/api.ts";
 import { bindingMessage } from "../../src/omp/binding-history.ts";
 import { bindingDescription } from "../../src/omp/extension.ts";
+import { SERVER_ADMIN_ACTOR } from "../../src/protocol.ts";
 
 const stateFor = (sessionId: string): ServerState => ({
 	serverInstance: "synthetic-broker", binding: { sessionId, clientIds: [], revision: 0, change: null }, devices: [],
@@ -30,6 +31,21 @@ test("status and history distinguish identically named devices, including an off
 	expect(normalizeCustomMessagePayload(update).content).toContain('client_A ("Twin"; linux; offline)');
 	const misleading = { ...state, devices: state.devices.map(device => ({ ...device, name: "Twin\u202e_B" })) };
 	expect(bindingDescription(misleading)).toContain('client_A ("Twin\\u202e_B"; linux; online)');
+});
+
+test("the committed model snapshot distinguishes the broker administrator from a client with the same name", () => {
+	const manager = SessionManager.inMemory("/synthetic-binding-fixture");
+	const base = stateFor(manager.getSessionId());
+	const state: ServerState = { ...base, binding: { ...base.binding, revision: 2, change: { revision: 2, previousClientIds: ["client_A"],
+		clientIds: [], actor: SERVER_ADMIN_ACTOR, at: "2026-01-02" } } };
+	const description = bindingDescription(state);
+	expect(description).toContain("local server administrator (server-admin:local) from client_A");
+	commit(manager, state, description);
+	const viewer: ServerState = { ...state, binding: { ...state.binding, revision: 3, change: { ...state.binding.change!, revision: 3,
+		actor: { id: "client_A", name: SERVER_ADMIN_ACTOR.name } } } };
+	const update = bindingMessage(manager, viewer, bindingDescription(viewer));
+	if (!update) throw new Error("Expected a new snapshot for the signed client change");
+	expect(normalizeCustomMessagePayload(update).content).toContain('"Local server administrator" (client_A)');
 });
 
 function commit(manager: SessionManager, state: ServerState, content = text) {
