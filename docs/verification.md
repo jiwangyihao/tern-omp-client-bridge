@@ -20,6 +20,12 @@ The broader original specification remains open for platform/GUI acceptance;
 the limited Windows setup-sidebar check below does not establish three physical
 clients, complete remote Windows GUI behavior, or attached-device ADB acceptance.
 
+## v0.6.6：Linux 服务端直接客户端控制（`client list|exec|push|pull`）
+
+在 `main` 检出、Bun 1.4.3 下运行 `bun run typecheck`、`bun test ./tests ./scripts/packaging.test.ts` 和 `bun run build`。`tests/unit/client-control-cli.test.ts`、`tests/unit/admin-socket.test.ts` 和 `tests/integration/client-control.test.ts` 覆盖目标匹配（精确 ID / 唯一在线名称 / 同名拒绝 / 离线拒绝）、`client exec`（独立 `stdout`/`stderr`、真实退出码、超时 `124`、跨平台 `--cwd` 原样透传）、`client push`/`pull`（分块二进制流式传输、两端 SHA-256 校验、临时文件原子落盘与临时执行上下文清理）。
+
+Linux x64 实测：Bun 1.4.3 `typecheck` 通过（0 错误）；`bun test ./tests ./scripts/packaging.test.ts` 共 684 项（667 通过、17 项平台专属跳过、0 失败，4588 次断言）。该能力复用 broker 私有 `0600` `admin.sock` 与既有协议 3 客户端通道，与在线 `v0.6.5` 客户端 100% 向后兼容，无需升级客户端。
+
 ## v0.6.5：Linux 本机管理员绑定
 
 在独立检出、Bun 1.4.3 和临时 HOME 下运行 `bun run typecheck`、`bun test`、`bun run build`。`tests/unit/admin-bindings.test.ts`、`tests/unit/admin-socket.test.ts` 和 `tests/integration/broker-routing.test.ts` 覆盖权限、冲突回执、活动注册、同一会话的管理员/客户端并发更新，以及临时 broker 重启后旧绑定和租约失效。`bun tests/tern/run-routing.ts /absolute/path/to/luau` 检查卡片来源区分；`bun tests/tern/run-binding-cli.ts /absolute/path/to/native/tern` 使用隔离桌面和真实 server pane、已签名 Client 和 DraftBridge，执行两类操作者的端到端命令。所有变更针对夹具，不要求访问生产状态目录。

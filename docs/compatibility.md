@@ -19,7 +19,7 @@ The Tern 0.9.9 native UI cutover below is included in **0.5.0-beta.3**. Historic
 | Agent-host OMP | Pinned **18.10.4** SDK/CLI; compiled **19.2.1** and **19.3.0** on Linux x64. Adapters use the active host's SDK, not the client worker's dependencies. Other host versions are not verified. |
 | Tern | Exported window interfaces checked with **0.9.9**; earlier **0.8.4** evidence remains a historical baseline, not a cross-version guarantee. |
 | Session-binding CLI | Bridge **0.6.4** CLI and window plugin on the paired initiating device. Native `tern ctl` discovery and UI synchronization exercised on Linux with **Tern 0.9.42**. No new broker API. |
-| Local broker administration | Linux broker and CLI from **0.6.5**. The AF_UNIX binding channel is not provided by a running v0.6.4 or older broker. Viewer CLI/UI still use the existing protocol-3 client path. |
+| Local broker administration | Linux broker and CLI from **0.6.5** (session bindings) and **0.6.6** (direct `client list\|exec\|push\|pull`). The AF_UNIX channel is not provided by a running v0.6.4 or older broker; direct client control is backward-compatible with online protocol-3 clients (`v0.6.5`+) without client upgrade. Viewer CLI/UI still use the existing protocol-3 client path. |
 | Python Eval | Locally installed SDK-supported Python interpreter; no automatic Python provisioning. |
 | SSH | Native `ssh` executable on the client; trusted host key and noninteractive authentication to the agent host. |
 | Package layout | Keep source modules, `src/runtime/worker.ts`, SDK assets, and platform-native dependencies together. This is not a standalone/single-file executable. |

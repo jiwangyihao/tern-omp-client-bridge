@@ -470,7 +470,7 @@ With the upgraded broker running, log into the **broker's OS account** and use
 its dependency-complete CLI. On a broker-only host the following commands use
 the private administrative Unix socket. They need **no `client.json`, no local
 paired client, and no Tern window or `--control`**. Use `bun src/cli.ts` from
-the verified v0.6.5 package if `tern-omp-bridge` is not on `PATH`.
+the verified v0.6.6 package if `tern-omp-bridge` is not on `PATH`.
 
 ```sh
 tern-omp-bridge binding sessions --json                  # live OMP conversation IDs and server pane IDs
