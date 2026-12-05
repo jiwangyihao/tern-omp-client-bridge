@@ -1,6 +1,6 @@
 # Tern / OMP Client Bridge
 
-**正式版 `v0.6.4`** · [下载与版本说明](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.4) · [安装指南](docs/installation.md)
+**正式版 `v0.6.5`** · [下载与版本说明](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.5) · [安装指南](docs/installation.md)
 
 让远端 OMP 会话使用你手动绑定的客户端设备上的文件与原生工具，同时保留 Tern 的原生 OMP 界面。客户端主动通过 SSH 连接远端主机，只负责工具执行，不运行额外的推理 Agent。
 
@@ -21,7 +21,7 @@
 
 ## 三步开始
 
-1. **在本机安装原生插件**。从[版本下载页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.4)选择 `.tar.gz` 或 `.zip` 附件，按 `SHA256SUMS` 校验并解压，再用本机 Tern 的原生 `tern plugin install` 安装包目录。完整命令见[安装指南](docs/installation.md)。从未初始化的安装不会自动选择主机、创建身份或下载依赖。
+1. **在本机安装原生插件**。从[版本下载页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.5)选择 `.tar.gz` 或 `.zip` 附件，按 `SHA256SUMS` 校验并解压，再用本机 Tern 的原生 `tern plugin install` 安装包目录。完整命令见[安装指南](docs/installation.md)。从未初始化的安装不会自动选择主机、创建身份或下载依赖。
 2. **首次选择 OMP → Start / repair Bridge**。在原生侧栏核对远端主机并完成 SSH 检查，明确授权首次完整安装。已经初始化的安装会自动维护同一本机客户端；可验证的旧安装自动迁移，不再要求为缺少恢复记录重新执行完整 Setup。恢复不会重装远端组件、生成新身份或改变会话绑定。
 3. **新建远端 OMP 会话并显式绑定设备**。新会话加载扩展后，通过 Bridge 菜单的 **Agent device…** 或 **OMP: Select agent device** 手动选择供 Agent 使用的客户端。**Awaiting OMP session** 仅表示安装和客户端注册完成，仍需真实会话握手与就绪检查。初始化不会重启现有会话，也不会自动绑定设备。
 
@@ -32,7 +32,7 @@
 - **会话绑定**。同一会话可同时绑定多台已配对的 Client，加入 B 不会移除 A。所有查看者共享同一份名单；移除设备只阻止新的调用，不会把已开始的工作搬到另一台。Tern 0.9.27 起可在 **OMP Bridge** 悬停卡片管理设备；也可以使用 Bridge 菜单或可选的旧悬浮面板。
 - **文件与代码执行**。绑定一台时，沿用 `target: "client"` 或 `client:///绝对路径`。绑定两台及以上时，每次客户端调用另传一个已绑定设备的 `clientId`，即使只有一台在线也不能省略。对 A、B 的两次调用可以并行，单次调用不会广播。Agent 主机仍是普通工具调用的默认目标，各 Client 的原生审批和系统权限保持不变。
 - **命令行绑定（v0.6.4）**。在发起操作的已配对客户端设备上运行 `tern-omp-bridge binding sessions` 查找 OMP 会话，用 `list`、`status`、`bind`、`unbind`、`switch` 或 `clear` 查看和更改与 UI 共享的绑定。仅安装服务端插件不会让共享 SSH 账号成为操作者。[命令、选择器与示例](docs/usage.md#bind-from-the-tern-command-line)。
-- **Linux 服务端直接绑定（本分支候选版，非 v0.6.4）**。已升级的 broker 允许本机管理员通过私有 Unix socket 按 OMP 会话或服务端 pane 管理绑定，无需伪造 `client.json`。操作记为服务端管理员，而不是某个客户端。更换线上 broker 会清空内存绑定，须单独批准。[服务端命令示例](docs/usage.md#bind-directly-on-the-linux-agent-host-release-candidate)。
+- **Linux 服务端直接绑定（v0.6.5）**。管理员可通过 broker 的本机私有 Unix socket 按 OMP 会话或服务端 pane 管理绑定，无需 `client.json`。操作记为服务端管理员，而不是某个客户端。升级旧 broker 会清空内存绑定；请先记录活动绑定，在获批的维护窗口切换并按原设备 ID 恢复。[服务端命令示例](docs/usage.md#bind-directly-on-the-linux-agent-host)。
 - **人工传输**。本地用户触发 **Paste to remote** 后读取一次剪贴板文本或图片；**Upload file** 打开本机文件选择器，也提供本地文件拖放路径。传输源始终是发起操作的这台设备，与 Agent 绑定目标无关。这些显式手势无需第二次 Bridge 确认，原生工具与系统权限仍然有效。
 - **草稿与附件**。上传的图片交给 OMP 原生附件处理；普通文件进入远端私有临时收件目录，并附归档提醒。草稿不会自动发送，引用文件不会自动删除。处理普通文件前，请先将其复制或归档到项目存储。
 
@@ -82,7 +82,7 @@
 - [验证记录与待验收项](docs/verification.md)
 - [领域术语](CONTEXT.md)与[架构决策](docs/adr/)
 - [接口调研与限制](docs/research/interface-verification.md)
-- [Agent 工作约定](https://github.com/jiwangyihao/tern-omp-client-bridge/blob/v0.6.4/AGENTS.md)
+- [Agent 工作约定](https://github.com/jiwangyihao/tern-omp-client-bridge/blob/v0.6.5/AGENTS.md)
 
 [源代码](https://github.com/jiwangyihao/tern-omp-client-bridge) · [问题反馈与实现跟踪](https://github.com/jiwangyihao/tern-omp-client-bridge/issues) · [产品规格 Issue #1](https://github.com/jiwangyihao/tern-omp-client-bridge/issues/1)
 

@@ -1,10 +1,10 @@
 # 安装指南
 
-本文面向安装或升级到 `v0.6.4` 的用户。首次安装先下载并校验发行包，通过 Tern 原生安装器安装本机插件，再在 **OMP → Start / repair Bridge** 中授权初始化。已经初始化的安装在插件重载后自动维护本机客户端，不需要每次重新运行完整 Setup。此路径不需要全局安装 Bun，也不依赖已发布的 npm 全局包。
+本文面向安装或升级到 `v0.6.5` 的用户。首次安装先下载并校验发行包，通过 Tern 原生安装器安装本机插件，再在 **OMP → Start / repair Bridge** 中授权初始化。已经初始化的安装在插件重载后自动维护本机客户端，不需要每次重新运行完整 Setup。此路径不需要全局安装 Bun，也不依赖已发布的 npm 全局包。
 
-`v0.6.4` 新增[命令行会话绑定](usage.md#bind-from-the-tern-command-line)。在运行 Tern 窗口的已配对设备上使用同版窗口插件与 CLI；仅更新 Agent 主机不能代替发起设备。此版沿用协议 3，保留 OMP `18.10.4`、`19.2.1` 和 `19.3.0` 兼容，不需要重启协议 3 的共享 Broker 或重新绑定。从 `0.5.x` 跨协议升级仍须按[升级与回退](#升级与回退)操作。
+`v0.6.5` 新增 [Linux 服务端管理员 CLI](usage.md#bind-directly-on-the-linux-agent-host)，在 broker 所属账号下无需 `client.json` 即可管理活动会话。沿用协议 3，保留 OMP `18.10.4`、`19.2.1` 和 `19.3.0` 兼容。[客户端 CLI](usage.md#bind-from-the-tern-command-line) 仍以配对设备身份操作。**启用服务端管理必须更换旧 broker 进程，设备重连不会恢复会话授权**；先按[升级与回退](#升级与回退)留底并安排维护窗口。
 
-仅更新服务端时，从长期保留、已校验且已安装冻结依赖的 `v0.6.4` 包根目录执行 `bun src/cli.ts install-omp --target "$agent_dir" --state-dir "$bridge_state_dir"`。两个变量须为现有目录，PATH 上的 `omp` 须为目标宿主；安装器先核验候选入口，再原子替换。对由 `install-tern` 管理的服务端插件，再从同一包运行 `bun src/cli.ts install-tern` 和 `tern plugin reload omp-client-bridge`。保留旧包和备份；无需完整 Setup 或重载已有 OMP 会话。
+更新服务端扩展时，从长期保留、已校验且已安装冻结依赖的 `v0.6.5` 包根目录执行 `bun src/cli.ts install-omp --target "$agent_dir" --state-dir "$bridge_state_dir"`。两个变量须为现有目录，PATH 上的 `omp` 须为目标宿主；安装器先核验候选入口，再原子替换。对由 `install-tern` 管理的服务端插件，再从同一包运行 `bun src/cli.ts install-tern` 和 `tern plugin reload omp-client-bridge`。这两步不切换 broker，也不强制重载已有 OMP 会话；保留旧包和入口备份。
 
 > **注意（Beta.3 新增 UI 与依赖调整）**：本版本已经重构了原生界面与路由机制，包括支持原生的 `exact-pane` 画中画（PiP）浮动与焦点夺取（使用终端 cell 单位提示尺寸，由原生框架约束）、使用原生控件（输入、下拉框、状态指示器等）重写 Setup/Bridge 界面并移除了 Bridge 的 CSS（Setup 仅保留根节点边距样式及地址溢出换行）。同时，完全废弃了 `--tern-pane-socket` 路由方式，在升级合并安装时会自动移除旧有 socket 字段配置（但保留 `ternExecutable` 及自定义 `controlFile`）。新的原生 UI 功能要求 Tern 版本 `>=0.9.9`。
 
@@ -46,12 +46,12 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no -o StrictHostKeyChecking=yes bridge-a
 
 ## 2. 下载并校验发行包
 
-打开 [`v0.6.4` 发行页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.4)，在 **Assets** 中选择对应附件，并下载同页的 `SHA256SUMS`。
+打开 [`v0.6.5` 发行页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.5)，在 **Assets** 中选择对应附件，并下载同页的 `SHA256SUMS`。
 
 | 建议使用环境 | 附件 |
 | --- | --- |
-| macOS / Linux | `tern-omp-client-bridge-v0.6.4.tar.gz` |
-| Windows PowerShell | `tern-omp-client-bridge-v0.6.4.zip` |
+| macOS / Linux | `tern-omp-client-bridge-v0.6.5.tar.gz` |
+| Windows PowerShell | `tern-omp-client-bridge-v0.6.5.zip` |
 
 两种压缩包包含相同的源码保留型包结构，没有捆绑 `node_modules`、凭据或原生可执行文件。本指南使用上述发行附件，不使用 GitHub 自动生成的 **Source code** 压缩包。校验和用于核对下载内容，不能替代对发行来源的信任。
 
@@ -60,7 +60,7 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no -o StrictHostKeyChecking=yes bridge-a
 在一个新的下载目录中执行，避免覆盖已有的解压目录。
 
 ```sh
-version=v0.6.4
+version=v0.6.5
 package="tern-omp-client-bridge-$version"
 archive="$package.tar.gz"
 base="https://github.com/jiwangyihao/tern-omp-client-bridge/releases/download/$version"
@@ -95,7 +95,7 @@ tern plugin install "$(pwd)/$package"
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$Version = 'v0.6.4'
+$Version = 'v0.6.5'
 $Package = "tern-omp-client-bridge-$Version"
 $Archive = "$Package.zip"
 $Base = "https://github.com/jiwangyihao/tern-omp-client-bridge/releases/download/$Version"
@@ -117,11 +117,11 @@ tern plugin install $PackageRoot
 
 ### 确认包根目录与已有安装
 
-解压后应只有一个顶层目录 `tern-omp-client-bridge-v0.6.4`。传给 `tern plugin install` 的必须是这个目录的绝对路径，根目录内应有 `plugin.toml`、`package.json`、`bun.lock`、`tsconfig.json`、`README.md`、`LICENSE`，以及 `src/`、`scripts/`、`tern/`、`docs/`。不要只安装其中的 `tern/`，也不要向安装器传入压缩文件路径。
+解压后应只有一个顶层目录 `tern-omp-client-bridge-v0.6.5`。传给 `tern plugin install` 的必须是这个目录的绝对路径，根目录内应有 `plugin.toml`、`package.json`、`bun.lock`、`tsconfig.json`、`README.md`、`LICENSE`，以及 `src/`、`scripts/`、`tern/`、`docs/`。不要只安装其中的 `tern/`，也不要向安装器传入压缩文件路径。
 
 原生 `tern plugin install` 会复制插件并重载插件列表。从未初始化的安装仍需首次授权；已有有效授权或可验证旧安装的窗口会自动准备本机运行包、恢复或更新客户端，不会因此重装远端或重启共享 broker。
 
-- **已有安装副本**时，先确认 `tern plugin dir` 和 `tern plugin list` 指向预期 profile，再给原安装命令追加 `--force`。例如 `tern plugin install "/absolute/path/to/tern-omp-client-bridge-v0.6.4" --force`。
+- **已有安装副本**时，先确认 `tern plugin dir` 和 `tern plugin list` 指向预期 profile，再给原安装命令追加 `--force`。例如 `tern plugin install "/absolute/path/to/tern-omp-client-bridge-v0.6.5" --force`。
 - **已有 linked package** 时，`--force` 不会覆盖链接。若确定切换为发行包副本，先执行 `tern plugin unlink omp-client-bridge`，再安装解压目录；保留原链接指向的源码目录。不要直接删除 `.path` 文件或对未知目录递归删除。
 - 多 profile 或隔离配置必须与实际使用的 Tern daemon 一致。新 profile 需要单独完成正常登录与首次设置，不能复制其他 profile 的凭据。
 
@@ -203,7 +203,7 @@ bun src/cli.ts setup \
 
 多 Client 功能使用 **协议 3**，与已发布的单设备 Broker 不可混用。先安排维护窗口，完成或妥善处理在途调用，再用同一版源码/发行包更新共享 Broker、远端 OMP 扩展、Tern 插件及参与的 Client 服务。只更新一台机器不会开启该功能。协议不匹配时不得删去 `clientId` 重试；应完成升级。Broker 重启后新绑定从空名单开始，保留设备身份不等于自动恢复会话授权。
 
-**Linux 服务端绑定管理（本分支候选版）不是 v0.6.4 的无重启插件更新。**
+**v0.6.5 的 Linux 服务端绑定管理不是 v0.6.4 的无重启插件更新。**
 `admin.sock` 必须由新版 broker 在其私有状态目录创建；更新 CLI、OMP loader 或仅重载 Tern 插件均不会给旧进程增加监听器。不要伪造 `client.json`、暴露 TCP 端口、删除活跃 `server.lock` 或并行启动第二个 broker 来尝试切换。
 
 生产切换或回退前，先核对服务归属和正在使用的包、等待在途工具/传输/审批与需要保留的上下文结束，并记录需人工复核的原会话和设备名单。**须获单独批准后**才通过原服务所有者停旧启新。重启会产生新 `serverInstance`，现有会话绑定清空，客户端重新认证连接，旧句柄/回执不可作为新调用授权；不能把身份文件保留说成绑定或任务不中断。对未确认的操作不重放，重新核对 live sessions 后才显式授权绑定。保留旧包和入口备份，回退同样有重启影响。

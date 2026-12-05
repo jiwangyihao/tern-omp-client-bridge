@@ -20,7 +20,7 @@ The broader original specification remains open for platform/GUI acceptance;
 the limited Windows setup-sidebar check below does not establish three physical
 clients, complete remote Windows GUI behavior, or attached-device ADB acceptance.
 
-## 0.6.5-rc.1 候选：Linux 本机管理员绑定（未切流）
+## v0.6.5：Linux 本机管理员绑定
 
 在独立检出、Bun 1.4.3 和临时 HOME 下运行 `bun run typecheck`、`bun test`、`bun run build`。`tests/unit/admin-bindings.test.ts`、`tests/unit/admin-socket.test.ts` 和 `tests/integration/broker-routing.test.ts` 覆盖权限、冲突回执、活动注册、同一会话的管理员/客户端并发更新，以及临时 broker 重启后旧绑定和租约失效。`bun tests/tern/run-routing.ts /absolute/path/to/luau` 检查卡片来源区分；`bun tests/tern/run-binding-cli.ts /absolute/path/to/native/tern` 使用隔离桌面和真实 server pane、已签名 Client 和 DraftBridge，执行两类操作者的端到端命令。所有变更针对夹具，不要求访问生产状态目录。
 
@@ -28,7 +28,7 @@ Linux x64 实测：Bun 1.4.3 `typecheck` 通过；`bun test` 共 690 项（673 �
 
 Tern 0.9.42 私有桌面实测：2 个会话、3 个独立配对的 loopback Client，10 组、76 次 CLI 调用（45 次为无 `client.json` 的服务端调用）。服务端原生 pane `2`、`4` 与 viewer 编码后的窗口 pane 不同。管理员切换后，已派发的 Eval 仍由原 Client 按原 revision 完成；下一次调用使用新 Client。原生选择器的改动在服务端可见，管理员的改动在窗口可见，退出会话后旧 pane 不会误指向仍在线的另一会话。这里不是物理多机或生产切流验收。
 
-候选包验证不等于生产可用。发布与切流影响、需单独批准的 broker 重启及回退边界见[安装指南](installation.md#升级与回退)；v0.6.4 的已发布验收保持如下。
+上述结果为隔离验收，不替代每台主机的切流前留底和切流后复核。发布与切流影响、需单独批准的 broker 重启及回退边界见[安装指南](installation.md#升级与回退)；v0.6.4 的已发布验收保持如下。
 
 ## v0.6.4：Tern CLI 管理 OMP 会话绑定
 

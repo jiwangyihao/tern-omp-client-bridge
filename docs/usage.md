@@ -441,7 +441,7 @@ do not copy kernels, cookies, shell state or handles across devices.
 
 ### Bind from the Tern command line
 
-Run `tern-omp-bridge binding` **on the paired client device where the Tern window runs**. Install the v0.6.4 window plugin and use the CLI from the same release. If the package binary is not on `PATH`, use Bun ≥1.4.3 and `bun /absolute/path/to/the/package/src/cli.ts binding …` from a dependency-complete copy. No broker upgrade, restart, new pairing, model invocation or UI click is required. A shared SSH shell on the agent host is not a substitute for the initiating viewer.
+For **viewer** binding, run `tern-omp-bridge binding` on the paired client device where the Tern window runs, using the matching CLI and window plugin (v0.6.4 or later). If the package binary is not on `PATH`, use Bun ≥1.4.3 and `bun /absolute/path/to/the/package/src/cli.ts binding …` from a dependency-complete copy. Viewer binding needs no broker upgrade, restart, new pairing, model invocation or UI click. A shared SSH shell on the agent host is not a substitute for the initiating viewer.
 
 ```sh
 tern-omp-bridge binding sessions                 # OMP conversation IDs and pane IDs in this window
@@ -464,13 +464,13 @@ tern-omp-bridge binding status --pane "$pane" --session "$omp_session" --json
 
 **Why a Bridge command?** In Tern 0.9.42, `tern plugin` manages packages and `tern ctl plugins run` runs an action with no business arguments or result (`tern docs reference/cli`, `tern docs guides/commands`). The Bridge command uses real `tern ctl` for window-scoped discovery, then the paired client's existing authenticated UI protocol for the operation and its receipt. It does not install a `tern` shim, simulate clicks or grant Carly a binding tool.
 
-### Bind directly on the Linux agent host (release candidate)
+### Bind directly on the Linux agent host
 
 With the upgraded broker running, log into the **broker's OS account** and use
 its dependency-complete CLI. On a broker-only host the following commands use
 the private administrative Unix socket. They need **no `client.json`, no local
 paired client, and no Tern window or `--control`**. Use `bun src/cli.ts` from
-the candidate package if `tern-omp-bridge` is not on `PATH`.
+the verified v0.6.5 package if `tern-omp-bridge` is not on `PATH`.
 
 ```sh
 tern-omp-bridge binding sessions --json                  # live OMP conversation IDs and server pane IDs
