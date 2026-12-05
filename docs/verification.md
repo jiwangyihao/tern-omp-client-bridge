@@ -20,6 +20,21 @@ The broader original specification remains open for platform/GUI acceptance;
 the limited Windows setup-sidebar check below does not establish three physical
 clients, complete remote Windows GUI behavior, or attached-device ADB acceptance.
 
+## 未发布：Tern CLI 管理 OMP 会话绑定
+
+使用 Bun 1.4.3，在本分支安装冻结依赖后运行：
+
+```sh
+bun run typecheck
+bun test tests/unit/binding-cli.test.ts tests/integration/broker-routing.test.ts
+bun tests/tern/run-routing.ts /absolute/path/to/luau
+bun tests/tern/run-binding-cli.ts /absolute/path/to/native/tern
+```
+
+最后一条需要 Linux、`bwrap` 私有命名空间、Xvfb、D-Bus 和真正的 Tern ELF 二进制，不接受代理脚本。驱动只在私有 HOME、Tern 配置及独立网络/进程空间中启动桌面窗口、daemon 和控制端点。它通过实际 `tern ctl` 驱动窗口插件，使用真实已配对 Client、Broker、原生 TSP 界面及 DraftBridge；不是物理多机或模型生成测试。单独的 Luau harness 覆盖失效窗口、nonce、截断及伪造请求，不能替代这个端到端测试。
+
+Linux 实测（Bun 1.4.3、Tern 0.9.42）：真实桌面验收执行 28 次 CLI 调用，覆盖两个 OMP 草稿、三台独立配对的 loopback Client、CLI 到原生状态栏及原生选择器到 CLI 的同步。切换前已派发的 Eval 保留旧设备和旧 revision，下一次调用使用新设备；多成员中仅一个在线也不产生默认设备。另在私有普通桌面 daemon 中验证了从其真实 shell pane 不带 `--control` 运行 `tern ctl` 的路由。这些结果不外推为 macOS、Windows 或跨物理设备验收。
+
 ## v0.6.3：OMP 19.3.0 扩展加载与三端宿主回归
 
 - 在 Bun 1.4.3 下运行 `bun install --frozen-lockfile`、`bun run typecheck` 和 `bun test`。测试保留 18.10.4 SDK/CLI，不用工作区依赖冒充编译宿主。

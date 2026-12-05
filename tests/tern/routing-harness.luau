@@ -33,6 +33,7 @@ function run(entry, loadModule)
 		end
 		f.deviceEvents = {}
 		f.moduleLoads, f.reads, f.setupOpens = {}, {}, 0
+		f.contextModuleLoads, f.bindingFiles, f.bindingWrites, f.bindingReads, f.paneOverrides = 0, {}, {}, {}, {}
 		f.surfaceChecks = 0
 		local blocks, foreignHosts = {}, {}
 		local nextPane = other + 1
@@ -108,20 +109,26 @@ function run(entry, loadModule)
 						for pane in opened do
 							local tabId = paneTabs[pane]
 							table.insert(panes, { pane = pane, program = "zsh", tab = tabId, floating = floatingPane(tabs[tabId], pane) ~= nil, kind = blocks[pane] and (blocks[pane].kind or "plugin") or paneKind, block = blocks[pane] and blocks[pane].block, at_prompt = true })
+							for key, value in f.paneOverrides[pane] or {} do panes[#panes][key] = value end
 						end
 						return panes
 					end,
 					pane = function(_, spec)
-						live(); assert(spec == "@focused", "numeric pane lookup must not be used")
-						if not opened[focused] then return nil end
-						local tabId = paneTabs[focused]
-						return { pane = focused, tab = tabId, floating = floatingPane(tabs[tabId], focused) ~= nil, kind = blocks[focused] and "plugin" or paneKind, title = f.paneTitle or "Remote OMP", cwd = f.paneCwd or "/fixture" }
+						live()
+						local pane = spec == "@focused" and focused or spec
+						assert(type(pane) == "number", "pane lookup must use the native window id unchanged")
+						if not opened[pane] then return nil end
+						local tabId = paneTabs[pane]
+						local info = { pane = pane, tab = tabId, floating = floatingPane(tabs[tabId], pane) ~= nil, kind = blocks[pane] and "plugin" or paneKind, title = f.paneTitle or "Remote OMP", cwd = f.paneCwd or "/fixture" }
+						for key, value in f.paneOverrides[pane] or {} do info[key] = value end
+						return info
 					end,
 					surface = function(_, spec)
 						live()
 						local pane = spec == "@focused" and focused or spec
 						f.surfaceChecks += 1
 						if not opened[pane] or f.nativeSurfaceMissing == pane then return nil end
+						if f.surfaceTrees and f.surfaceTrees[pane] then return copy(f.surfaceTrees[pane]) end
 						if f.hiddenPanelSurfaceMissing and blocks[pane] and paneTabs[pane] ~= 1 then return nil end
 						if blocks[pane] or f.panelSurfaceAlias == pane then
 							local args = blocks[f.panelSurfaceAlias == pane and f.panelPane or pane].args
@@ -158,12 +165,12 @@ function run(entry, loadModule)
 					for pane in opened do table.insert(foreignHosts[pane] and foreign or panes, pane) end
 					return {
 						{ id = 1, name = "local", kind = "local", panes = foreign },
-						{ id = 2, name = "agent", address = "agent.example", kind = remote and "remote" or "local", state = "connected", panes = panes },
+						{ id = 2, name = "agent", address = "agent.example", kind = remote and "remote" or "local", state = f.hostState or "connected", panes = panes },
 					}
 				end, current = function()
 					live()
 					if f.hostCurrentError then error("current host unavailable") end
-					return { id = f.currentHost or 2, kind = remote and "remote" or "local", state = "connected" }
+					return { id = f.currentHost or 2, kind = remote and "remote" or "local", state = f.hostState or "connected" }
 				end },
 				new_block = function(_, kind, args, how, reveal)
 					live(); assert(kind == "omp-client-bridge.panel" and how == "tab" and reveal.focus == false, "temporary tab must be created in the background")
@@ -301,11 +308,17 @@ function run(entry, loadModule)
 				f.mapping = copy(value)
 				table.insert(f.writes, copy(value))
 			end },
-			fs = { read = function(path)
+			fs = { read = function(path, limit)
 				nativeWork()
 				ioCount += 1
 				assert(not inProcessReceipt, "process callback performed filesystem IO")
 				table.insert(f.reads, path)
+				if path:find("/binding-cli/", 1, true) then
+					table.insert(f.bindingReads, { path = path, limit = limit })
+					local value = f.bindingFiles[path]
+					assert(type(value) == "string" and limit and #value <= limit, "missing, nonregular or oversized request")
+					return value
+				end
 				if path == "/isolated/plugin-data/setup-state.json" then
 					if not f.setupProgress then error("ENOENT") end
 					return encode(f.setupProgress)
@@ -332,6 +345,19 @@ function run(entry, loadModule)
 				if f.missingEndpoint then error("No such file or directory (os error 2)") end
 				if f.endpointReadError then error(f.endpointReadError) end
 				return encode(f.endpoint or { url = "http://127.0.0.1:9999", token = "fixture-token" })
+			end, exists = function(path)
+				nativeWork(); ioCount += 1
+				assert(path:find("/binding-cli/", 1, true), "unexpected existence check")
+				return f.bindingFiles[path] ~= nil
+			end, write = function(path, value)
+				nativeWork(); ioCount += 1
+				local directory = assert(path:match("^(/isolated/plugin%-data/binding%-cli/[a-f0-9]+)/[^/]+$"), "write escaped private nonce directory")
+				assert(f.bindingFiles[directory .. "/request.json"] ~= nil, "write recreated a removed request")
+				assert(path == directory .. "/response.json" or path == directory .. "/done", "unexpected discovery output")
+				assert(f.bindingFiles[path] == nil, "write replayed an existing output")
+				if f.bindingWriteError then error("private write failure") end
+				f.bindingFiles[path] = value
+				table.insert(f.bindingWrites, { path = path, value = value })
 			end },
 			fetch = function(url, options, callback)
 				nativeWork()
@@ -706,6 +732,36 @@ function run(entry, loadModule)
 			return result
 		end
 		function f.ioCount() return ioCount end
+		function f.bindingRequest(request, nonce)
+			nonce = nonce or string.rep("a", 32)
+			local directory = "/isolated/plugin-data/binding-cli/" .. nonce
+			f.bindingFiles[directory .. "/request.json"] = type(request) == "string" and request or encode(request)
+			return directory, nonce
+		end
+		function f.bindingLink(nonce, hold)
+			local result = f.dispatch("link", { pane = other, url = "omp-bridge-cli://context/" .. (nonce or string.rep("a", 32)) })
+			if not hold then f.flush() end
+			return result
+		end
+		function f.bindingResponse(directory)
+			assert(f.bindingFiles[directory .. "/done"] == "1\n", "discovery did not publish its completion marker last")
+			return copy(assert(encoded[f.bindingFiles[directory .. "/response.json"]], "missing encoded discovery response"))
+		end
+		function f.noContextMutation()
+			assert(#f.requestHistory == 0 and #f.processes == 0 and #f.native == 0 and #f.focuses == 0 and #f.creations == 0 and #f.writes == 0 and #f.toasts == 0,
+				"discovery performed HTTP, process, input, graph, UI, or binding work")
+		end
+		function f.completeBinding(directory, limit)
+			local steps = 0
+			while not f.bindingFiles[directory .. "/done"] do
+				steps += 1
+				assert(steps <= (limit or 100), "discovery did not settle within its bounded stages")
+				local before = f.surfaceChecks
+				f.step()
+				assert(f.surfaceChecks - before <= 1, "discovery read more than one surface in a UI turn")
+			end
+			return f.bindingResponse(directory)
+		end
 		function f.isOpen(pane) return opened[pane] == true end
 		function f.layout(root)
 			if root then layout.root = copy(root); originalRoot = copy(root) end
@@ -764,7 +820,7 @@ function run(entry, loadModule)
 			f.poll()
 		end
 		local function requireModule(name)
-			table.insert(f.moduleLoads, name)
+			if name == "./binding-context" then f.contextModuleLoads += 1 else table.insert(f.moduleLoads, name) end
 			if f.moduleError then error("fixture module unavailable") end
 			if name == './setup-controller' and f.fakeSetup then
 				-- Controller has its own shipped-module harness. This seam supplies
@@ -805,6 +861,292 @@ function run(entry, loadModule)
 		passed += 1
 		print("PASS synthetic shipped-plugin behavior: " .. name)
 	end
+
+	case("nonce discovery captures focused pane without trusting link pane or moving focus", function(f)
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		local before = f.ioCount()
+		assert(f.bindingLink(nil, true).handled)
+		assert(f.ioCount() == before and f.surfaceChecks == 0, "route performed IO or surface inspection before returning handled")
+		f.focus(f.other)
+		local result = f.completeBinding(directory)
+		assert(result.schema == 1 and #result.targets == 1 and result.targets[1].pane == string.format("%.0f", f.original))
+		assert(result.targets[1].destinationId == "destination-A" and f.layout().focus == f.other)
+		assert(#f.bindingWrites == 2 and f.bindingWrites[1].path == directory .. "/response.json" and f.bindingWrites[2].path == directory .. "/done")
+		for _, read in f.bindingReads do assert(read.limit == 1024) end
+		f.noContextMutation()
+	end)
+
+	case("all discovery enumerates remote connected live agent panes across tabs without focus", function(f)
+		f.addTabPane(31); f.addPane(32); f.addPane(33); f.addPane(34)
+		f.foreign(32)
+		f.paneOverrides[33], f.paneOverrides[34] = { exited = 0 }, { kind = "terminal" }
+		f.nativeSurfaceMissing = f.other
+		local directory = f.bindingRequest({ schema = 1, pane = "all" })
+		f.bindingLink(nil, true)
+		local result = f.completeBinding(directory)
+		assert(#result.targets == 2 and result.targets[1].pane == "31" and result.targets[2].destinationId == "destination-A")
+		assert(f.layout().focus == f.original)
+		f.noContextMutation()
+	end)
+
+	case("numeric discovery uses exact scoped safe integer ids including zero and maximum", function(f)
+		f.addPane(0); f.addPane(9007199254740991)
+		f.destinationOverride = { [9007199254740991] = "destination-max" }
+		for index, pane in { "0", "9007199254740991", string.format("%.0f", f.other), "7" } do
+			local directory, nonce = f.bindingRequest({ schema = 1, pane = pane }, string.rep(string.format("%x", index), 32))
+			f.bindingLink(nonce)
+			local result = f.bindingResponse(directory)
+			if pane == "7" then assert(#result.targets == 0, "guessed low-bit pane id matched another native pane")
+			else assert(#result.targets == 1 and result.targets[1].pane == pane) end
+		end
+		f.noContextMutation()
+	end)
+
+	for _, pane in { "-1", "+1", "01", "00", " 1", "1 ", "1.0", "1e1", "9007199254740992", "90071992547409910", "@current", "Remote OMP", "1/2", "../1", "", 1, true, {} } do
+		case("invalid context pane selector is rejected: " .. tostring(pane), function(f)
+			local directory = f.bindingRequest({ schema = 1, pane = pane })
+			f.bindingLink()
+			local result = f.bindingResponse(directory)
+			assert(type(result.error) == "string" and result.targets == nil and f.surfaceChecks == 0)
+			f.noContextMutation()
+		end)
+	end
+
+	for _, request in { {}, { pane = "all" }, { schema = 2, pane = "all" }, { schema = 1 }, { schema = 1, pane = "all", verb = "clear" }, { schema = 1, pane = "all", session = "session-A" }, { schema = 1, pane = "all", actor = "self" }, true, "invalid-json" } do
+		case("unsound context request cannot carry an operation or authority: " .. tostring(request), function(f)
+			local directory = f.bindingRequest(request)
+			f.bindingLink()
+			local result = f.bindingResponse(directory)
+			assert(type(result.error) == "string" and result.targets == nil and f.surfaceChecks == 0)
+			f.noContextMutation()
+		end)
+	end
+
+	case("raw action URLs and malformed context nonces are swallowed without filesystem access", function(f)
+		local valid = string.rep("a", 32)
+		for _, url in { "omp-bridge-cli://bind/device-A", "omp-bridge-cli://clear", "omp-bridge-cli://context/../request", "omp-bridge-cli://context/" .. valid .. "?verb=bind", "omp-bridge-cli://context/" .. valid .. "#x", "omp-bridge-cli://context/" .. valid .. "/", "omp-bridge-cli://context/" .. string.rep("A", 32), "omp-bridge-cli://context/" .. string.rep("a", 31), "omp-bridge-cli://context/" .. string.rep("a", 33), "omp-bridge-cli://context/%61" .. string.rep("a", 31), "omp-bridge-cli://context/" .. valid .. "\0", "omp-bridge-cli://context/" .. string.rep("a", 65536) } do
+			assert(f.invoke("link", { url = url, pane = f.original }).handled)
+		end
+		assert(f.invoke("link", { url = "https://example.invalid/" }) == nil)
+		assert(f.ioCount() == 0 and f.surfaceChecks == 0 and #f.bindingWrites == 0)
+		f.noContextMutation()
+	end)
+
+	case("unknown, oversized and nonregular request files cannot publish context", function(f)
+		f.bindingLink()
+		local directory, nonce = f.bindingRequest(string.rep("x", 1025), string.rep("b", 32))
+		f.bindingLink(nonce)
+		local irregular, otherNonce = f.bindingRequest({ schema = 1, pane = "all" }, string.rep("c", 32))
+		f.bindingFiles[irregular .. "/request.json"] = { symlink = "outside" }
+		f.bindingLink(otherNonce)
+		assert(#f.bindingWrites == 0 and f.surfaceChecks == 0 and not f.bindingFiles[directory .. "/done"])
+		f.noContextMutation()
+	end)
+
+	case("in-flight and completed nonce replays cannot overwrite replies", function(f)
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		f.bindingLink(nil, true); f.bindingLink(nil, true)
+		f.completeBinding(directory)
+		local reads, writes = #f.bindingReads, #f.bindingWrites
+		f.bindingLink()
+		assert(#f.bindingReads == reads and #f.bindingWrites == writes and writes == 2)
+		local second, nonce = f.bindingRequest({ schema = 1, pane = "all" }, string.rep("b", 32))
+		f.bindingFiles[second .. "/response.json"] = "preexisting"
+		f.bindingLink(nonce)
+		assert(f.bindingFiles[second .. "/response.json"] == "preexisting" and not f.bindingFiles[second .. "/done"] and #f.bindingWrites == writes)
+		f.noContextMutation()
+	end)
+
+	case("request cleanup and replacement cancel without recreating directories", function(f)
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		f.bindingLink(nil, true); f.step()
+		f.bindingFiles[directory .. "/request.json"] = nil
+		f.flush()
+		assert(#f.bindingWrites == 0)
+		local second, nonce = f.bindingRequest({ schema = 1, pane = "@focused" }, string.rep("b", 32))
+		f.bindingLink(nonce, true); f.step()
+		f.bindingRequest({ schema = 1, pane = "all" }, nonce)
+		f.flush()
+		assert(#f.bindingWrites == 0 and not f.bindingFiles[second .. "/done"])
+		f.noContextMutation()
+	end)
+
+	case("cleanup between response and done cannot resurrect a timed-out request", function(f)
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		f.bindingLink(nil, true)
+		for _ = 1, 30 do if #f.bindingWrites > 0 then break end; f.step() end
+		assert(#f.bindingWrites == 1 and not f.bindingFiles[directory .. "/done"])
+		f.bindingFiles[directory .. "/request.json"], f.bindingFiles[directory .. "/response.json"] = nil, nil
+		f.flush()
+		assert(#f.bindingWrites == 1 and not f.bindingFiles[directory .. "/done"])
+		f.noContextMutation()
+	end)
+
+	case("native write errors never publish done and do not poison later requests", function(f)
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		f.bindingWriteError = true; f.bindingLink()
+		assert(#f.bindingWrites == 0 and not f.bindingFiles[directory .. "/done"])
+		f.bindingWriteError = false
+		local second, nonce = f.bindingRequest({ schema = 1, pane = "@focused" }, string.rep("b", 32))
+		f.bindingLink(nonce)
+		assert(#f.bindingResponse(second).targets == 1)
+		f.noContextMutation()
+	end)
+
+	for _, mode in { "local", "disconnected", "exited", "terminal", "missing-surface", "wrong-role" } do
+		case("ineligible focused pane cannot be discovered: " .. mode, function(f)
+			if mode == "local" then f.remote(false)
+			elseif mode == "disconnected" then f.hostState = "disconnected"
+			elseif mode == "exited" then f.paneOverrides[f.original] = { exited = 0 }
+			elseif mode == "terminal" then f.paneOverrides[f.original] = { kind = "terminal" }
+			elseif mode == "missing-surface" then f.nativeSurfaceMissing = f.original
+			else f.surface("not.omp", "agent") end
+			local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+			f.bindingLink()
+			assert(#f.bindingResponse(directory).targets == 0)
+			f.noContextMutation()
+		end)
+	end
+
+	for _, mode in { "duplicate", "node-omission", "surface-omission", "too-deep", "bad-children", "oversized-id", "unsafe-id", "missing-locator" } do
+		case("ambiguous or unsound locator is rejected by both UI and discovery: " .. mode, function(f)
+			f.warm()
+			local node = { p = { role = "omp.client-bridge.destination", href = "omp-bridge-target://destination-A" } }
+			local tree = { surface = { role = "omp.session" }, main = { id = "dock", c = { node } } }
+			if mode == "duplicate" then table.insert(tree.main.c, node)
+			elseif mode == "node-omission" then node.more = 1
+			elseif mode == "surface-omission" then tree.more = 1
+			elseif mode == "too-deep" then for _ = 1, 17 do tree.main = { c = { tree.main } } end
+			elseif mode == "bad-children" then node.c = true
+			elseif mode == "oversized-id" then node.p.href = "omp-bridge-target://" .. string.rep("a", 129)
+			elseif mode == "unsafe-id" then node.p.href = "omp-bridge-target://unsafe?id"
+			else tree.main.c = {} end
+			f.surfaceTrees = { [f.original] = tree }
+			assert(f.drop() == nil)
+			f.noRequest("/v1/captures")
+			local before = #f.requestHistory
+			local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+			f.bindingLink()
+			assert(#f.bindingResponse(directory).targets == 0 and #f.requestHistory == before)
+		end)
+	end
+
+	case("native root-filter main shape and maximum destination length are accepted", function(f)
+		local destination = string.rep("a", 128)
+		f.surfaceTrees = { [f.original] = { surface = { role = "omp.session" }, main = { id = "dock", c = { { p = { role = "omp.client-bridge.destination", href = "omp-bridge-target://" .. destination } } } } } }
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		f.bindingLink()
+		assert(f.bindingResponse(directory).targets[1].destinationId == destination)
+		f.noContextMutation()
+	end)
+
+	case("focused owned panel maps to its verified live owner without new intents", function(f)
+		f.warm(); f.toggle(); f.focus(f.panelPane)
+		local before, focuses = #f.requestHistory, #f.focuses
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		f.bindingLink()
+		local result = f.bindingResponse(directory)
+		assert(#result.targets == 1 and result.targets[1].pane == string.format("%.0f", f.original) and result.targets[1].destinationId == "destination-A")
+		assert(#f.requestHistory == before and #f.focuses == focuses and f.layout().focus == f.panelPane)
+	end)
+
+	for _, mode in { "forged-panel", "changed-owner", "exited-owner", "local-owner", "numeric-panel" } do
+		case("panel context does not authorize an unverified owner: " .. mode, function(f)
+			f.warm(); f.toggle(); f.focus(f.panelPane)
+			local selector = "@focused"
+			if mode == "forged-panel" then f.panelSurfaceOwner = "foreign/window"
+			elseif mode == "changed-owner" then f.destinationOverride = { [f.original] = "new-destination" }
+			elseif mode == "exited-owner" then f.paneOverrides[f.original] = { exited = 0 }
+			elseif mode == "local-owner" then f.foreign(f.original)
+			else selector = string.format("%.0f", f.panelPane) end
+			local before = #f.requestHistory
+			local directory = f.bindingRequest({ schema = 1, pane = selector })
+			f.bindingLink()
+			assert(#f.bindingResponse(directory).targets == 0 and #f.requestHistory == before)
+		end)
+	end
+
+	case("host disconnect and agent exit during discovery fail instead of reporting stale context", function(f)
+		local directory = f.bindingRequest({ schema = 1, pane = "@focused" })
+		f.bindingLink(nil, true)
+		for _ = 1, 4 do f.step() end
+		f.hostState = "disconnected"
+		local result = f.completeBinding(directory)
+		assert(result.error and not result.targets)
+		f.hostState = "connected"
+		local second, nonce = f.bindingRequest({ schema = 1, pane = "@focused" }, string.rep("b", 32))
+		f.bindingLink(nonce, true)
+		for _ = 1, 4 do f.step() end
+		f.paneOverrides[f.original] = { exited = 0 }
+		assert(f.completeBinding(second).error)
+		f.noContextMutation()
+	end)
+
+	case("context faults are bounded generic errors without native exception text", function(f)
+		f.hostListError = true
+		local directory = f.bindingRequest({ schema = 1, pane = "all" })
+		f.bindingLink()
+		local result = f.bindingResponse(directory)
+		assert(result.error == "Window context is unavailable or exceeds the discovery limits" and result.targets == nil)
+		f.noContextMutation()
+	end)
+
+	case("oversized pane catalogs fail without inspecting or truncating surfaces", function(f)
+		for pane = 1, 4095 do f.addPane(pane) end
+		local directory = f.bindingRequest({ schema = 1, pane = "all" })
+		f.bindingLink()
+		assert(f.bindingResponse(directory).error and f.surfaceChecks == 0)
+		f.noContextMutation()
+	end)
+
+	case("reply target count is bounded without silently truncating enumeration", function(f)
+		for pane = 1, 1023 do f.addPane(pane) end
+		local directory = f.bindingRequest({ schema = 1, pane = "all" })
+		f.bindingLink(nil, true)
+		local result = f.completeBinding(directory, 1100)
+		assert(result.error == "Too many eligible panes for one discovery reply" and result.targets == nil)
+		f.noContextMutation()
+	end)
+
+	case("context deadline produces an error and concurrent admission stays bounded", function(f)
+		local directory = f.bindingRequest({ schema = 1, pane = "all" })
+		f.bindingLink(nil, true); f.step(); f.advance(10001)
+		assert(f.completeBinding(directory).error == "Window context discovery timed out")
+		local queued = {}
+		for index = 1, 5 do
+			local dir, nonce = f.bindingRequest({ schema = 1, pane = "@focused" }, string.rep(string.format("%x", index), 32))
+			queued[index] = { directory = dir, nonce = nonce }
+			f.bindingLink(nonce, true)
+		end
+		f.flush()
+		for index = 1, 4 do assert(#f.bindingResponse(queued[index].directory).targets == 1) end
+		assert(not f.bindingFiles[queued[5].directory .. "/response.json"])
+		f.bindingLink(queued[5].nonce)
+		assert(#f.bindingResponse(queued[5].directory).targets == 1)
+		f.noContextMutation()
+	end)
+
+	case("discarded native callbacks expire rather than permanently blocking discovery", function(f)
+		for index = 1, 4 do
+			local _, nonce = f.bindingRequest({ schema = 1, pane = "@focused" }, string.rep(string.format("%x", index), 32))
+			f.bindingLink(nonce, true)
+		end
+		f.dropDeferred(); f.advance(11001)
+		local directory, nonce = f.bindingRequest({ schema = 1, pane = "@focused" }, string.rep("f", 32))
+		f.bindingLink(nonce)
+		assert(#f.bindingResponse(directory).targets == 1)
+		f.noContextMutation()
+	end)
+
+	case("unknown nonce admission rate bounds request-file work", function(f)
+		for index = 1, 17 do f.bindingLink(string.format("%032x", index)) end
+		assert(#f.bindingReads == 16 and #f.bindingWrites == 0)
+		f.advance(1000)
+		local directory, nonce = f.bindingRequest({ schema = 1, pane = "@focused" }, string.rep("f", 32))
+		f.bindingLink(nonce)
+		assert(#f.bindingResponse(directory).targets == 1)
+		f.noContextMutation()
+	end)
 
 	case("native state fetch callback deposits a receipt without parsing IO or native work", function(f)
 		f.warm(); f.toggle()
@@ -1139,7 +1481,7 @@ function run(entry, loadModule)
 
 	case("reboot missing endpoint resumes only the authorized local client", function(f)
 		f.authorizeResume(); f.missingEndpoint = true
-		assert(f.ioCount() == 0 and #f.moduleLoads == 0, "load hook performed startup IO")
+		assert(f.contextModuleLoads == 1 and f.ioCount() == 0 and #f.moduleLoads == 0, "load hook performed endpoint or setup IO")
 		f.untilState(function() return #f.processes == 1 end)
 		local process = f.processes[1]
 		assert(#process.argv == 5 and process.argv[1] == "/approved/bun")

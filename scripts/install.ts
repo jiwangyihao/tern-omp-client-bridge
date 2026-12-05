@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
@@ -11,6 +10,7 @@ import { BridgeError } from "../src/protocol.ts";
 import { packageFiles, packagePath } from "./build.ts";
 import { verifyOmpLoader } from "./verify-omp.ts";
 import { resolveTernExecutable } from "../src/tern-executable.ts";
+import { ternDirectories } from "../src/tern-directories.ts";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const PLUGIN_ID = "omp-client-bridge";
@@ -101,22 +101,6 @@ export async function installOmp(target?: string, options: { stateDir?: string; 
 	return { kind: "omp-installed", loader, entrypoint };
 }
 
-function ternDirectories(target?: string): { config: string; state: string } {
-	const override = target ?? process.env.TERN_CONFIG_DIR;
-	if (override) return { config: path.resolve(override), state: path.resolve(override) };
-	if (process.platform === "darwin") {
-		const directory = path.join(os.homedir(), "Library", "Application Support", "Tern");
-		return { config: directory, state: directory };
-	}
-	if (process.platform === "win32") {
-		if (!process.env.APPDATA || !process.env.LOCALAPPDATA) throw new BridgeError("INSTALL_PATH", "APPDATA and LOCALAPPDATA are required, or pass --target");
-		return { config: path.join(process.env.APPDATA, "Tern"), state: path.join(process.env.LOCALAPPDATA, "Tern") };
-	}
-	return {
-		config: path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "tern"),
-		state: path.join(process.env.XDG_STATE_HOME ?? path.join(os.homedir(), ".local", "state"), "tern"),
-	};
-}
 
 export async function installTern(options: { target?: string; controlFile?: string; ternExecutable?: string } = {}): Promise<{
 	kind: "tern-installed"; plugin: string; config: string; controlFile: string; ternExecutable: string;

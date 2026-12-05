@@ -25,7 +25,7 @@ export function assertSupportedRuntime(): void {
 	if (!Bun.semver.satisfies(Bun.version, `>=${MINIMUM_BUN_VERSION}`)) throw new BridgeError("UNSUPPORTED_RUNTIME", `Bridge services require Bun ${MINIMUM_BUN_VERSION} or newer; Bun 1.3.14 can hang while closing WebSocket servers. The native OMP host is not replaced.`);
 }
 
-export async function protectPrivatePath(file: string, directory = false): Promise<void> {
+export async function protectPrivatePath(file: string, directory = false, options: { signal?: AbortSignal } = {}): Promise<void> {
 	if (process.platform !== "win32") {
 		await chmod(file, directory ? 0o700 : 0o600);
 		return;
@@ -45,7 +45,7 @@ $acl.AddAccessRule($rule)
 # may resolve Set-Acl to an incompatible PowerShell 7 module.
 [IO.${directory ? "Directory" : "File"}]::SetAccessControl($target, $acl)
 `;
-	await runFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true });
+	await runFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, ...(options.signal ? { signal: options.signal, killSignal: "SIGKILL" as const } : {}) });
 }
 
 export async function writePrivateJson(file: string, value: unknown): Promise<void> {
@@ -58,13 +58,20 @@ export async function writePrivateJson(file: string, value: unknown): Promise<vo
 	finally { await rm(temporary, { force: true }); }
 }
 
-export async function readEndpoint(file: string): Promise<Endpoint> {
-	let input: Endpoint;
-	try { input = EndpointSchema.parse(JSON.parse(await readFile(file, "utf8"))); }
-	catch { throw new BridgeError("BRIDGE_UNAVAILABLE", `Bridge connection metadata is unavailable: ${file}`); }
+/** Validate the actual bytes read, never a second lookup of a checked pathname. */
+export function parseEndpoint(contents: string): Endpoint {
+	const input = EndpointSchema.parse(JSON.parse(contents));
 	const url = new URL(input.url);
 	if (url.protocol !== "http:" || (url.hostname !== "127.0.0.1" && url.hostname !== "[::1]") || url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new BridgeError("INVALID_ENDPOINT", "Bridge control endpoints must be bare loopback HTTP origins");
 	return { ...input, url: url.origin };
+}
+
+export async function readEndpoint(file: string): Promise<Endpoint> {
+	try { return parseEndpoint(await readFile(file, "utf8")); }
+	catch (error) {
+		if (error instanceof BridgeError) throw error;
+		throw new BridgeError("BRIDGE_UNAVAILABLE", `Bridge connection metadata is unavailable: ${file}`);
+	}
 }
 
 export function authorized(request: Request, token: string): boolean {

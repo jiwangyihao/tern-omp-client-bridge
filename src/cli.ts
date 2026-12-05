@@ -12,9 +12,13 @@ import { setup, setupAgent, setupRegistration } from "./setup.ts";
 import { ensureManagedService, runManagedService } from "./setup-managed.ts";
 import { resumeClient } from "./client-resume.ts";
 import { inspectLegacyClientMigration } from "./client-migration.ts";
+import { BINDING_HELP, bindingCommand, bindingTerminalText, parseBindingArguments } from "./binding-cli.ts";
 
 const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
 
+  binding status|list|sessions|bind CLIENT_ID|unbind CLIENT_ID|switch CLIENT_ID|clear
+          [--pane ID|@focused] [--session OMP_ID] [--control SOCKET_OR_PORT]
+          [--plugin-data ABS_PATH] [--tern-executable ABS_PATH] [--json]
   setup --host SSH_ALIAS --plugin-data PATH --package-root PATH
         [--remote-root POSIX_PATH] [--agent-dir POSIX_PATH] [--tern-dir POSIX_PATH]
         [--tern-executable ABSOLUTE_LOCAL_PATH]
@@ -147,6 +151,13 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 		console.log(HELP);
 		return;
 	}
+	if (command === "binding") {
+		if (args.length === 1 || (args.length <= 3 && (args.at(-1) === "--help" || args.at(-1) === "-h"))) { console.log(BINDING_HELP); return; }
+		const binding = parseBindingArguments(args.slice(1));
+		assertSupportedRuntime();
+		console.log(await bindingCommand(binding));
+		return;
+	}
 	if (OPTIONS[command] && args.length === 2 && (args[1] === "--help" || args[1] === "-h")) { console.log(HELP); return; }
 	const options = argumentsFor(command, args.slice(1));
 	assertSupportedRuntime();
@@ -237,7 +248,7 @@ if (import.meta.main) {
 	try { await main(); }
 	catch (error) {
 		// Never print native/network errors that may contain bearer headers or identity material.
-		console.error(error instanceof BridgeError ? `${error.code}: ${error.message}` : "Bridge command failed; check paths, permissions, dependencies and service availability.");
-		process.exitCode = 1;
+		console.error(error instanceof BridgeError ? bindingTerminalText(`${error.code}: ${error.message}`) : "Bridge command failed; check paths, permissions, dependencies and service availability.");
+		if (!process.exitCode) process.exitCode = 1;
 	}
 }

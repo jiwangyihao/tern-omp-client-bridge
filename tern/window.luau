@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MPL-2.0
 -- Only local window input handlers capture human data. No Carly exports.
+local BindingContext = require("./binding-context")
 local windowId = string.format("%x-%x-%x", math.floor(tern.now() * 1000), math.random(0, 2147483647), math.random(0, 2147483647))
 local state = nil
 local connection = nil
@@ -75,18 +76,7 @@ local function defer(job)
 	end)
 end
 
-local function roleNode(root, role)
-	local found, ambiguous = nil, false
-	local function visit(node)
-		if type(node) ~= "table" then return end
-		if type(node.p) == "table" and node.p.role == role then
-			if found then ambiguous = true else found = node end
-		end
-		for _, child in node.c or {} do visit(child) end
-	end
-	visit(root)
-	return not ambiguous and found or nil
-end
+local roleNode = BindingContext.roleNode
 
 local function panelSurface(cx, pane)
 	if not panel or not panel.pane then return false end
@@ -95,6 +85,13 @@ local function panelSurface(cx, pane)
 	local marker = roleNode(tree.main, "omp.client-bridge.panel-owner")
 	return marker ~= nil and marker.p.text == windowId .. "/" .. panel.id
 end
+
+local bindingDiscovery = BindingContext.new(tern, function(cx, pane)
+	if panel and pane == panel.pane and panelSurface(cx, pane) then
+		return { pane = panel.target.pane, destinationId = panel.target.destinationId, host = panel.target.host }
+	end
+	return nil
+end)
 
 local function liveTarget(target)
 	local current = target and state and state.connected and state.views[target.viewId]
@@ -371,21 +368,11 @@ local function destination(cx, explicit)
 		return known and known.destinationId == explicit.destinationId and explicit or nil
 	end
 	if panel and panelSurface(cx) then return panel.target end
-	local host = cx.hosts:current()
-	if not host or host.kind ~= "remote" then return nil, nil, "not_remote" end
-	if host.state ~= "connected" then return nil, nil, "host_disconnected" end
-	local info = cx.session:pane("@focused")
-	if not info or info.kind ~= "agent" then return nil, nil, "not_agent" end
-	if info.exited ~= nil then return nil, nil, "agent_exited" end
-	local tree = cx.session:surface("@focused", { root = "dock", depth = 16, nodes = 512 })
-	if type(tree) ~= "table" or type(tree.surface) ~= "table" or tree.surface.role ~= "omp.session" then return nil, nil, "no_omp_surface" end
-	local node = roleNode(tree.dock or tree.main, "omp.client-bridge.destination")
-	local href = node and type(node.p.href) == "string" and node.p.href
-	local id = href and href:match("^omp%-bridge%-target://([%w_-]+)$")
-	if not id or #id > 128 then return nil, "Load the Bridge extension in this OMP session and wait for its destination metadata", "no_locator" end
-	local viewId = windowId .. ":" .. id
+	local target, message, reason = BindingContext.destination(cx, "@focused", cx.hosts:current())
+	if not target then return nil, message, reason end
+	local viewId = windowId .. ":" .. target.destinationId
 	-- Pane metadata is presentation-only. Every operation pins the broker locator.
-	local target = { destinationId = id, viewId = viewId, pane = info.pane, tab = info.tab, title = info.title, cwd = info.cwd, host = host.id }
+	target.viewId = viewId
 	targets[viewId] = target
 	return target, nil, "ready"
 end
@@ -1032,10 +1019,8 @@ local function panelPipStep(cx, owned)
 	end
 	if not present or not attached then stopPanelPip(cx, owned, auto); return end
 	-- A broker view cache may still be resolving. Read the actual original OMP.
-	local ownerTree = cx.session:surface(owned.target.pane, { root = "dock", depth = 16, nodes = 512 })
-	local ownerMarker = type(ownerTree) == "table" and type(ownerTree.surface) == "table"
-		and ownerTree.surface.role == "omp.session" and roleNode(ownerTree.dock or ownerTree.main, "omp.client-bridge.destination")
-	if not ownerMarker or ownerMarker.p.href ~= "omp-bridge-target://" .. owned.target.destinationId then
+	local ownerDestination = BindingContext.locator(cx, owned.target.pane)
+	if ownerDestination ~= owned.target.destinationId then
 		stopPanelPip(cx, owned, auto); return
 	end
 	local function nextStep() tern.timer(16, function(fresh) return panelPipStep(fresh, owned) end) end
@@ -1504,6 +1489,8 @@ local function handlePanelLink(req, cx)
 	else cx:toast("error", "OMP Client Bridge", "Unknown Bridge panel action") end
 end
 tern.route.link(function(req, cx)
+	local discovery = bindingDiscovery.route(req, cx)
+	if discovery then return discovery end
 	if type(req.url) == "string" and req.url:sub(1, #"omp-bridge-panel:") == "omp-bridge-panel:" then
 		-- Claim private URLs before any surface inspection, HTTP or native picker.
 		-- A slow chooser must never time out route.link and fall through to macOS.

@@ -96,6 +96,16 @@ Separate calls may run concurrently, never by broadcasting one command.
 For an issued process handle or receipt, a supplied ID must match the captured
 owner. Session/context ownership still applies after a membership change.
 
+The binding CLI runs on the initiating viewer's device. Native `tern ctl`
+delivery identifies a window, **not** the switch actor. The window may answer
+a private lookup with pane and draft locators only; a URL from a web page,
+terminal or remote host cannot specify a membership change. Operations use the
+local client's bearer and existing signed registration, native draft claim and
+revision check. Neither a CLI argument nor a pane title can set the actor. The
+broker distributes the very same change that a menu action would produce.
+Keep the viewer's plugin-data directory and native control endpoint private;
+as for the GUI, this is not isolation from code running as the same OS user.
+
 The native Bridge panel is host-rendered and therefore visible to other windows
 of the Tern session. Its snapshots contain display information only: never the
 local UI bearer, endpoint, private key, or clipboard payload. Controls are

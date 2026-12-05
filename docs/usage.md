@@ -439,6 +439,31 @@ background results, snapshots and process handles keep their original owner.
 Do not pass a handle obtained on A with B's `clientId`. Membership changes
 do not copy kernels, cookies, shell state or handles across devices.
 
+### Bind from the Tern command line (feature branch)
+
+Run `tern-omp-bridge binding` **on the paired client device where the Tern window runs**. The window plugin and the CLI must include this feature. If the package binary is not on `PATH`, use the package's Bun ≥1.4.3 and `bun /absolute/path/to/the/package/src/cli.ts binding …` instead. No broker upgrade, restart, new pairing, model invocation or UI click is required. A shared SSH shell on the agent host is not a substitute for the initiating viewer.
+
+```sh
+tern-omp-bridge binding sessions                 # OMP conversation IDs and pane IDs in this window
+tern-omp-bridge binding list --pane "$pane"      # exact client IDs, online status and membership
+tern-omp-bridge binding status                  # currently focused remote OMP draft
+tern-omp-bridge binding bind "$A" --session "$omp_session"
+tern-omp-bridge binding bind "$B" --session "$omp_session"     # keeps A
+tern-omp-bridge binding unbind "$A" --pane "$pane"             # keeps B
+tern-omp-bridge binding switch "$C" --pane "$pane"             # replaces the entire set with C in one revision check
+tern-omp-bridge binding clear --session "$omp_session"          # explicitly removes every member
+tern-omp-bridge binding status --pane "$pane" --session "$omp_session" --json
+```
+
+`$A`, `$B`, `$C` are **IDs from `binding list`**, not display names. `bind` and `unbind` are set operations, not toggles; repeating an already satisfied choice need not advance the revision. You may remove an offline member; you cannot newly add an offline or unknown device. `switch` is not a default-client selector and is not an unbind followed by a bind. Already running work keeps its original device.
+
+- Without a selector, the command uses the selected window's focused OMP pane. If focus is on a shell, specify an exact pane from `binding sessions`; no “last OMP” fallback. Pane IDs are window-scoped. `--session` means the **OMP conversation ID**, not a Tern workspace, title or tab. It must resolve in that window through this client's broker. If multiple panes match, supply both selectors. Neither form changes focus.
+- From a local Tern pane, the native CLI routes to its window. From another terminal, explicitly select an existing trusted window control endpoint: start the intended Tern window with `tern --control /absolute/private/tern.sock`, then add `--control /absolute/private/tern.sock` to the Bridge command. A loopback TCP port is also accepted. Never forward a window control endpoint to someone else or rely on a guessed `/tmp/tern.sock`.
+- The CLI reads the local plugin's saved `ternExecutable` and `controlFile`. `--plugin-data ABS_PATH` selects a different local plugin-data directory, **not** a broker state directory; `--tern-executable ABS_PATH` selects a different native CLI. `--json` emits an array for `sessions` or one report for other verbs: `pane`, `sessionId`, the originating `device`, `binding` (including revision and last change/actor), and `devices`. Errors exit nonzero.
+- Commands operate on the draft resolved for this invocation, not whichever tab is active later. A concurrent change can reject a stale revision. A lost mutation receipt is **unconfirmed**, even when a later snapshot happens to contain the requested members. Inspect `binding status --session …`; the CLI does not submit it again. All viewers' normal menu and hover card follow the same broker updates.
+
+**Why a Bridge command?** In Tern 0.9.42, `tern plugin` manages packages and `tern ctl plugins run` runs an action with no business arguments or result (`tern docs reference/cli`, `tern docs guides/commands`). The Bridge command uses real `tern ctl` for window-scoped discovery, then the paired client's existing authenticated UI protocol for the operation and its receipt. It does not install a `tern` shim, simulate clicks or grant Carly a binding tool. This feature is not in the v0.6.3 release assets.
+
 ## Existing tools, not a second tool family
 
 Execution tools use `target: "agent" | "client"`; omitting `target` keeps

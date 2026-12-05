@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { startBroker } from "../../src/broker.ts";
 import { BrokerClient } from "../../src/broker-client.ts";
+import { runBinding } from "../../src/binding-command.ts";
 import { startClientService, type ClientService } from "../../src/client.ts";
 import { loadClientIdentity, signIdentity, type Endpoint } from "../../src/config.ts";
 import { CaptureResultSchema, ExecuteRequestSchema, LocalUiStateSchema, NativePanelSnapshotSchema, PanelStateSchema, TransferStatusSchema, UiIntentReceiptSchema } from "../../src/schemas.ts";
@@ -226,6 +227,73 @@ test("paired peers keep call receipts, handles, updates and disposal on their or
 		expect(actions.sort()).toEqual(["other:close", "owner:close"]);
 	} finally { release.resolve(); try { await f.close(); } finally { owner.close(); other.close(); } }
 }, 30000);
+
+async function finishNextResolve(broker: BrokerClient, draft: DraftFixture): Promise<void> {
+	const intent = await draft.intent();
+	const claim = await broker.claimIntent(intent.id, intent.sessionId, intent.draftToken, intent.destinationId);
+	expect(claim.kind).toBe("resolve");
+	await broker.finishIntent(intent.id);
+}
+
+test("a CLI bind racing a different viewer's accepted change cannot overwrite it", async () => {
+	const f = await fixture(2);
+	try {
+		const [cli, viewer] = f.clients;
+		const draft = draftOwners.get(f.broker)!;
+		await resolveView(viewer!, f.broker, "picker", draft);
+		const actor = (await ui(cli!.endpoint, "/v1/state", LocalUiStateSchema)).device;
+		const other = (await ui(viewer!.endpoint, "/v1/state", LocalUiStateSchema)).device;
+		const command = runBinding({ verb: "bind", clientId: actor.id }, [{ pane: "13", destinationId: draft.destination.id }], cli!.endpoint)
+			.then(value => ({ value }), error => ({ error }));
+		await finishNextResolve(f.broker, draft);
+		const proposed = await draft.intent(); // CLI has captured revision 0; the picker wins revision 1.
+		await bind(viewer!, f.broker, "picker", [other.id], 0);
+		await expect(f.broker.claimIntent(proposed.id, proposed.sessionId, proposed.draftToken, proposed.destinationId)).rejects.toMatchObject({ code: "STALE_BINDING" });
+		expect(await command).toMatchObject({ error: { code: "BINDING_NOT_CONFIRMED" } });
+		expect((await f.broker.state("conversation")).binding).toMatchObject({ revision: 1, clientIds: [other.id], change: { actor: { id: other.id } } });
+	} finally { await f.close(); }
+}, 10_000);
+
+test("a CLI mutation with a lost completion is unknown even when the requested membership is already visible", async () => {
+	const f = await fixture(1);
+	const stop = new AbortController();
+	try {
+		const client = f.clients[0]!;
+		const draft = draftOwners.get(f.broker)!;
+		const { device } = await ui(client.endpoint, "/v1/state", LocalUiStateSchema);
+		const command = runBinding({ verb: "switch", clientId: device.id }, [{ pane: "7", destinationId: draft.destination.id }], client.endpoint, stop.signal);
+		await finishNextResolve(f.broker, draft);
+		const writing = await draft.intent();
+		await f.broker.claimIntent(writing.id, writing.sessionId, writing.draftToken, writing.destinationId);
+		await stateWhen(client, state => Object.values(state.views).some(v => v.state.binding.change?.actor.id === device.id));
+		// No intent.finished yet. Neither an admission receipt nor matching state proves this command completed.
+		stop.abort();
+		await expect(command).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN" });
+		expect((await f.broker.state(writing.sessionId)).binding).toMatchObject({ revision: 1, clientIds: [device.id] });
+		await f.broker.finishIntent(writing.id);
+	} finally { stop.abort(); await f.close(); }
+}, 10_000);
+
+test("CLI session selectors reject two live panes for the same conversation; an explicit pane never follows a replacement draft", async () => {
+	const f = await fixture(1);
+	try {
+		const client = f.clients[0]!;
+		const first = draftOwners.get(f.broker)!;
+		const second = await openDraft(f.broker, "conversation", "sibling-draft");
+		const targets = [first, second].map((draft, i) => ({ pane: String(i + 1), destinationId: draft.destination.id }));
+		const { device } = await ui(client.endpoint, "/v1/state", LocalUiStateSchema);
+		const query = { verb: "bind", sessionId: "conversation", clientId: device.id } as const;
+		const ambiguous = runBinding(query, targets, client.endpoint).then(value => ({ value }), error => ({ error }));
+		await Promise.all([finishNextResolve(f.broker, first), finishNextResolve(f.broker, second)]);
+		expect(await ambiguous).toMatchObject({ error: { code: "AMBIGUOUS_PANE" } });
+		const pinned = runBinding(query, [targets[0]!], client.endpoint).then(value => ({ value }), error => ({ error }));
+		await finishNextResolve(f.broker, first);
+		await first.intent(); // The write was admitted but the original OMP draft has not claimed it.
+		await first.update("replacement-draft");
+		expect(await pinned).toMatchObject({ error: { code: "BINDING_NOT_CONFIRMED" } });
+		expect((await f.broker.state("conversation")).binding).toMatchObject({ revision: 0, clientIds: [] });
+	} finally { await f.close(); }
+}, 10_000);
 
 test("three real helpers converge on a binding set and named native Eval calls overlap on distinct devices", async () => {
 	const f = await fixture(3);
