@@ -53,12 +53,12 @@ test("agent-host tools survive a conversation boundary without a Client policy, 
   expect(text(await execute("read", { path: join(root, "input.txt") + ":raw" }))).toContain("agent-owned-before-boundary");
   // Exercise the interval before the native branch lifecycle has reached Bridge.
   await manager.newSession();
-  expect(text(await execute("read", { path: join(root, "input.txt") + ":raw" }))).toContain("agent-owned-before-boundary");
-  await execute("write", { path: join(root, "output.txt"), content: "agent-owned-after-boundary" });
+  expect(text(await execute("read", { path: join(root, "input.txt") + ":raw", clientId: "", target: null }))).toContain("agent-owned-before-boundary");
+  await execute("write", { path: join(root, "output.txt"), content: "agent-owned-after-boundary", clientId: null, target: "" });
   expect(await readFile(join(root, "output.txt"), "utf8")).toBe("agent-owned-after-boundary");
-  expect(text(await execute("bash", { command: "printf native-agent-default" }))).toContain("native-agent-default");
+  expect(text(await execute("bash", { command: "printf native-agent-default", target: "", clientId: null }))).toContain("native-agent-default");
   expect(text(await execute("bash", { target: "agent", command: "printf native-agent-explicit" }))).toContain("native-agent-explicit");
-  expect(text(await execute("eval", { language: "js", code: "globalThis.agentOnly = 40; print(agentOnly)" }))).toContain("40");
+  expect(text(await execute("eval", { language: "js", code: "globalThis.agentOnly = 40; print(agentOnly)", target: null, clientId: "" }))).toContain("40");
   expect(text(await execute("eval", { target: "agent", language: "js", code: "print(agentOnly + 2)" }))).toContain("42");
   await expect(execute("bash", { command: "printf blocked" })).rejects.toThrow('Tool "bash" is blocked by tool policy.');
   await expect(execute("read", { path: "client:///not-accessed" })).rejects.toThrow("scoped Settings");

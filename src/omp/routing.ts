@@ -10,20 +10,23 @@ function hasNativeIntersection(schema: NativeParameters): schema is NativeParame
 	return "and" in schema && typeof schema.and === "function";
 }
 
-const CLIENT_ID = /^[A-Za-z0-9_-]{1,256}$/;
+const CLIENT_ID_OR_EMPTY = /^[A-Za-z0-9_-]{0,256}$/;
 
 /** Extend through the installed schema owner, retaining each native tool's validation. */
 export function withClientRouting(schema: ToolInfo["parameters"], execution: boolean): ToolInfo["parameters"] {
+	const targets = execution ? ["agent", "client", ""] : [""];
 	if (typeof schema === "function") {
 		// Compose through the schema's owner; a bundled host has a different type-library instance.
 		if (!hasNativeIntersection(schema)) throw new BridgeError("unsupported_schema", "The native validator does not expose schema composition");
-		return schema.and(execution ? { "clientId?": CLIENT_ID, "target?": "'agent' | 'client'" } : { "clientId?": CLIENT_ID });
+		return schema.and({ "clientId?": [CLIENT_ID_OR_EMPTY, "|", "null"], "target?": [["===", ...targets], "|", "null"] });
 	}
 	if (schema.type !== "object" || !isRecord(schema.properties)) {
 		throw new BridgeError("unsupported_schema", "The native tool does not expose an object parameter schema");
 	}
-	return { ...schema, properties: { ...schema.properties, clientId: { type: "string", pattern: CLIENT_ID.source },
-		...(execution ? { target: { type: "string", enum: ["agent", "client"] } } : {}) } };
+	return { ...schema, properties: { ...schema.properties,
+		clientId: { type: ["string", "null"], pattern: CLIENT_ID_OR_EMPTY.source },
+		target: { type: ["string", "null"], enum: [...targets, null] },
+	} };
 }
 
 export function isBridgePath(path: string): boolean {
@@ -42,16 +45,19 @@ export interface ToolRoute {
 	readonly params: ToolParameters;
 }
 
+function isUnspecified(value: unknown): boolean {
+	return value === undefined || value === null || value === "";
+}
+
 export function routeTool(name: ToolName, params: ToolParameters): ToolRoute {
-	const execution = name === "eval" || name === "bash";
-	if (execution && !Object.hasOwn(params, "target") && !Object.hasOwn(params, "clientId")) return { client: false, params };
-	if (execution) {
-		const { target, clientId, ...native } = params;
-		if (target !== undefined && target !== "agent" && target !== "client") {
-			throw new BridgeError("invalid_target", 'target must be "agent" or "client"');
+	const { target } = params;
+	if (name === "eval" || name === "bash") {
+		if (!isUnspecified(target) && target !== "agent" && target !== "client") {
+			throw new BridgeError("invalid_target", 'target must be "agent", "client", or empty');
 		}
-		return selectedRoute(target === "client", native, clientId);
+		return selectedRoute(target === "client", params);
 	}
+	if (!isUnspecified(target)) throw new BridgeError("invalid_target", "File tools select the target from the path or handle");
 	let client = pathHasBridgeResource(params.path) || pathHasBridgeResource(params.paths);
 	if (name === "edit" && typeof params.input === "string") {
 		// Only structural path headers count. A code body containing client:// is ordinary agent data.
@@ -62,16 +68,16 @@ export function routeTool(name: ToolName, params: ToolParameters): ToolRoute {
 			if ((header && isBridgePath(header)) || (patchPath && isBridgePath(patchPath)) || (movePath && isBridgePath(movePath))) client = true;
 		}
 	}
-	if (!Object.hasOwn(params, "clientId")) return { client, params };
-	const { clientId, ...native } = params;
-	return selectedRoute(client, native, clientId);
+	return selectedRoute(client, params);
 }
 
-function selectedRoute(client: boolean, params: ToolParameters, clientId: unknown): ToolRoute {
-	if (clientId === undefined) return { client, params };
+function selectedRoute(client: boolean, params: ToolParameters): ToolRoute {
+	if (!Object.hasOwn(params, "target") && !Object.hasOwn(params, "clientId")) return { client, params };
+	const { target: _target, clientId, ...native } = params;
+	if (isUnspecified(clientId)) return { client, params: native };
 	if (!client) throw new BridgeError("invalid_target", 'clientId requires target: "client" for eval/bash or a Bridge path/handle for file tools');
-	if (typeof clientId !== "string" || !CLIENT_ID.test(clientId)) throw new BridgeError("invalid_client_id", "clientId must be a stable device ID from the binding snapshot");
-	return { client, params, clientId };
+	if (typeof clientId !== "string" || !CLIENT_ID_OR_EMPTY.test(clientId)) throw new BridgeError("invalid_client_id", "clientId must be a stable device ID from the binding snapshot");
+	return { client, params: native, clientId };
 }
 
 export function parameters(value: unknown): ToolParameters {

@@ -555,9 +555,11 @@ tern-omp-bridge client pull WindowsBox 'C:\Users\Alice\Downloads\output.bin' ./o
 
 ## Existing tools, not a second tool family
 
-Execution tools use `target: "agent" | "client"`; omitting `target` keeps
-native agent-host behavior. All seven Bridge tools accept a separate optional
-`clientId` for client operations. For a single bound device:
+Execution tools use `target` to select `"agent"` (default) or `"client"`.
+File tools select the machine from the path or handle. For either kind of tool,
+an omitted routing field, `""`, and `null` all mean unspecified. Gateways that
+require every field can send `{"target":null,"clientId":""}` on agent-host calls.
+With a single bound device, a client operation can omit the ID:
 
 ```json
 {"target":"client","language":"js","code":"console.log(process.platform, process.cwd())"}
@@ -579,8 +581,8 @@ With two bound devices, select by ID. For example, given the bound IDs
 ```
 
 Use the actual IDs shown for the conversation and keep each tool's native
-required arguments. Do not put a `clientId` on an agent-host path or execution.
-Bridge strips target selectors before execution. Client Eval has separate persistent JS/Python contexts;
+required arguments. A nonempty `clientId` requires a client operation.
+Bridge strips both routing fields before execution. Client Eval has separate persistent JS/Python contexts;
 `reset` applies to the selected language/device/context. Subagents use the parent
 conversation's binding but separate execution contexts. Client Eval does not
 provide model completion, judgment, image questions, or reasoning-agent spawning.

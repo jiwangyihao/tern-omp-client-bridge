@@ -146,7 +146,7 @@ export function installClientBridge(api: ExtensionAPI, broker: BrokerApi): void 
 				...executionMetadata,
 				...presentations[name],
 				name,
-				description: `${native.description}\n${execution ? 'Optional target: "agent" (default) or "client". A clientId requires target: "client".' : 'Explicit client:// paths and bridge-owned artifact/proc handles route to their client. Do not supply clientId for agent paths.'} For client operations, pass one stable clientId from the binding snapshot, never a display name. Required with multiple bindings, even if only one is online; optional with one.`,
+				description: `${native.description}\n${execution ? 'Use target "agent" (default) or "client".' : 'File paths select the target. Explicit client:// paths and bridge-owned artifact/proc handles route to their client.'} For agent-host calls, omit clientId or pass "" or null. An omitted, "", or null target uses the default routing. For client operations, use a stable clientId from the binding snapshot. A session with multiple bound clients requires one explicit ID, even if only one is online.`,
 				parameters: withClientRouting(native.parameters, execution),
 				async execute(_id, input, signal, onUpdate, ctx) {
 					const route = routeTool(name, parameters(input));
