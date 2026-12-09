@@ -20,6 +20,19 @@ The broader original specification remains open for platform/GUI acceptance;
 the limited Windows setup-sidebar check below does not establish three physical
 clients, complete remote Windows GUI behavior, or attached-device ADB acceptance.
 
+## v0.6.7 · Strict tool-schema routing
+
+OpenAI-compatible gateways can require every tool argument to be present. Bridge
+accepts empty-string and null routing selectors in both callable and JSON schemas
+and strips them before native execution. Regression tests cover all seven tools,
+invalid local device IDs, and named or ambiguous calls with multiple bound clients.
+
+On Linux x64, Bun 1.4.3 passed typecheck and the full test suite with 669 passing,
+17 skipped and zero failures. The compiled OMP 19.2.1 and 19.3.0 acceptance
+tests registered all seven tools. With the extension installed, Hexa on OMP
+19.4.9 returned the requested stdout from a single agent-host Bash call on both
+Linux x64 and macOS arm64 with `target: null` and `clientId: ""`.
+
 ## v0.6.6：Linux 服务端直接客户端控制（`client list|exec|push|pull`）
 
 在 `main` 检出、Bun 1.4.3 下运行 `bun run typecheck`、`bun test ./tests ./scripts/packaging.test.ts` 和 `bun run build`。`tests/unit/client-control-cli.test.ts`、`tests/unit/admin-socket.test.ts` 和 `tests/integration/client-control.test.ts` 覆盖目标匹配（精确 ID / 唯一在线名称 / 同名拒绝 / 离线拒绝）、`client exec`（独立 `stdout`/`stderr`、真实退出码、超时 `124`、跨平台 `--cwd` 原样透传）、`client push`/`pull`（分块二进制流式传输、两端 SHA-256 校验、临时文件原子落盘与临时执行上下文清理）。

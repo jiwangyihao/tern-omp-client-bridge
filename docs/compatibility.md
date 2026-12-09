@@ -16,7 +16,7 @@ The Tern 0.9.9 native UI cutover below is included in **0.5.0-beta.3**. Historic
 | --- | --- |
 | Bridge runtime | Bun **>=1.4.3** on the agent host and client; service startup rejects older versions. |
 | Native dependencies | OMP SDK packages pinned to **18.10.4** in `package.json` and `bun.lock`. |
-| Agent-host OMP | Pinned **18.10.4** SDK/CLI; compiled **19.2.1** and **19.3.0** on Linux x64. Adapters use the active host's SDK, not the client worker's dependencies. Other host versions are not verified. |
+| Agent-host OMP | Pinned **18.10.4** SDK/CLI and compiled **19.2.1** and **19.3.0** on Linux x64. Strict-gateway agent-host Bash execution also exercised with compiled **19.4.9** on Linux x64 and macOS arm64. Adapters use the active host's SDK. |
 | Tern | Exported window interfaces checked with **0.9.9**; earlier **0.8.4** evidence remains a historical baseline, not a cross-version guarantee. |
 | Session-binding CLI | Bridge **0.6.4** CLI and window plugin on the paired initiating device. Native `tern ctl` discovery and UI synchronization exercised on Linux with **Tern 0.9.42**. No new broker API. |
 | Local broker administration | Linux broker and CLI from **0.6.5** (session bindings) and **0.6.6** (direct `client list\|exec\|push\|pull`). The AF_UNIX channel is not provided by a running v0.6.4 or older broker; direct client control is backward-compatible with online protocol-3 clients (`v0.6.5`+) without client upgrade. Viewer CLI/UI still use the existing protocol-3 client path. |
@@ -37,6 +37,11 @@ The host still owns approval decisions, including 19.3's optional approval
 query, and the Bash tool-command classifier. Client file calls cannot inherit
 agent-host file grants; a client Bash line reserved for host tools is blocked
 before native dispatch.
+
+From **0.6.7**, strict tool gateways can supply `""` or `null` for an unspecified
+`clientId` or `target`. The extension removes these fields before native execution.
+A client path or explicit client execution with multiple bound devices requires
+one valid bound device ID.
 
 Bun 1.3.14 on macOS was observed to hang awaiting `server.stop(true)` in a minimal
 native WebSocket server/client case after both close events. The same case
