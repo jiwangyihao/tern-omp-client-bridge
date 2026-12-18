@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ let root: string;
 let state: string;
 beforeEach(async () => {
 	root = await mkdtemp(join(tmpdir(), "bridge-standalone-"));
-	state = join(root, "new device");
+	state = join(root, "设备 new device");
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
@@ -23,6 +23,7 @@ async function cli(...args: string[]) {
 }
 
 test("PUBLIC emits only a stable dedicated key; a live owner or missing signing identity blocks replacement", async () => {
+	await mkdir(state, { mode: 0o700 });
 	const args = ["PUBLIC", "--state-dir", state];
 	const first = await cli(...args);
 	expect(first.code).toBe(0);
@@ -50,6 +51,7 @@ test("CONNECT cannot enroll, change device SSH keys, or trust a different host o
 	const missing = join(root, "missing");
 	expect((await cli(...connect, missing)).code).toBe(1);
 	expect(await readdir(root)).not.toContain("missing");
+	expect((await cli("CONNECT", "--host", "other.invalid", "--known-hosts", pins, "--state-dir", state)).stderr).toContain("SSH_KEY_CHECK");
 	expect((await cli(...connect, state, "--port", "2222")).stderr).toContain("SSH_KEY_CHECK");
 	const other = join(root, "other");
 	expect((await cli("PUBLIC", "--state-dir", other)).code).toBe(0);

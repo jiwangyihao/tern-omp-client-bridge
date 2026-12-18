@@ -37,7 +37,12 @@ $target = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = [Security.AccessControl.${directory ? "DirectorySecurity" : "FileSecurity"}]::new()
 $acl.SetAccessRuleProtection($true, $false)
-$acl.SetOwner($sid)
+# Win32-OpenSSH creates keys owned by this SID with Modify, not WRITE_OWNER.
+# Keep the directory ownership check and always replace the DACL below.
+if ($acl -is [Security.AccessControl.DirectorySecurity] -or
+    [IO.File]::GetAccessControl($target, [Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) {
+    $acl.SetOwner($sid)
+}
 $inheritance = [Security.AccessControl.InheritanceFlags]::${directory ? "ObjectInherit -bor [Security.AccessControl.InheritanceFlags]::ContainerInherit" : "None"}
 $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::FullControl, $inheritance, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
 $acl.AddAccessRule($rule)

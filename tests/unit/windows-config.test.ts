@@ -104,6 +104,28 @@ test.skipIf(process.platform !== "win32")("private ACL errors reject without pub
 	} finally { await rm(root, { recursive: true, force: true }); }
 }, 60_000);
 
+test.skipIf(process.platform !== "win32")("a Windows OpenSSH key owner can restrict its DACL without WRITE_OWNER", async () => {
+	const root = await mkdtemp(path.join(os.tmpdir(), "bridge-key-acl-"));
+	try {
+		const file = path.join(root, "设备 key");
+		await writeFile(file, "synthetic key bytes");
+		// Reproduce ssh-keygen's Modify grant without an Administrators ACE masking the failure on CI.
+		const script = `$ErrorActionPreference='Stop'
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$a=[Security.AccessControl.FileSecurity]::new()
+$a.SetAccessRuleProtection($true,$false)
+$a.SetOwner($sid)
+$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'Modify','Allow'))
+[IO.File]::SetAccessControl($env:BRIDGE_ACL_FILE,$a)`;
+		const env = { ...process.env, BRIDGE_ACL_FILE: file };
+		await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { env, windowsHide: true });
+		const code = `import {protectPrivatePath} from ${JSON.stringify(config)}; await protectPrivatePath(process.env.BRIDGE_ACL_FILE);`;
+		await run(process.execPath, ["-e", code], { env, windowsHide: true });
+		expectPrivate(await acl(file));
+		expect(await readFile(file, "utf8")).toBe("synthetic key bytes");
+	} finally { await rm(root, { recursive: true, force: true }); }
+}, 30_000);
+
 test.skipIf(process.platform !== "win32")("denied ACL ownership updates fail closed before JSON or bootstrap progress is written", async () => {
 	const root = await mkdtemp(path.join(os.tmpdir(), "bridge-acl-denied-"));
 	const directory = path.join(root, "writable 目录 ' $([throw]) & ` [x]");
