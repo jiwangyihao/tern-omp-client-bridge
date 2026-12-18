@@ -1,6 +1,6 @@
 {
   "name": "@jiwangyihao/tern-omp-client-bridge",
-  "version": "0.6.7",
+  "version": "0.6.8",
   "description": "Client capabilities and human transfers for Tern's native remote OMP GUI",
   "license": "MPL-2.0",
   "type": "module",
@@ -21,6 +21,8 @@
     "test:unit": "bun test ./tests/unit",
     "test:integration": "bun test ./tests/integration",
     "build": "bun scripts/build.ts",
+    "build:client": "bun scripts/build-client.ts",
+    "build:release": "python3 scripts/release.py",
     "bridge": "bun src/cli.ts",
     "test:packaging": "bun test ./scripts/packaging.test.ts",
     "test:platform": "bun test ./tests/integration/runtime-native.test.ts ./scripts/packaging.test.ts"

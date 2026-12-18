@@ -44,6 +44,7 @@ export interface ClientServiceOptions {
 	/** Only the owned managed lifecycle may provide authenticated idle shutdown. */
 	lifecycle?: { instance: string; packageDigest: string; onShutdown: () => void };
 	/** Local native boundary; never accepted from HTTP or remote execution parameters. */
+	onInteraction?: (request: InteractionRequest, signal: AbortSignal) => Promise<InteractionDecision>;
 	readClipboardImage?: typeof readImageFromClipboard;
 	readClipboardText?: typeof readTextFromClipboard;
 }
@@ -184,18 +185,25 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		for (const interaction of [...interactions.values()]) interaction.finish(null);
 	}
 	function requestInteraction(request: InteractionRequest, signal?: AbortSignal): Promise<InteractionDecision> {
-		if (closed || !connected || signal?.aborted || Date.now() - lastUiSeen > 10000 || interactions.size >= 128 || interactions.has(request.id)) return Promise.resolve({ choice: null });
+		if (closed || !connected || signal?.aborted || (!options.onInteraction && Date.now() - lastUiSeen > 10000) || interactions.size >= 128 || interactions.has(request.id)) return Promise.resolve({ choice: null });
+		const prompt = options.onInteraction && new AbortController();
 		const decision = Promise.withResolvers<InteractionDecision>();
 		const abort = () => finish(null);
 		const timer = setTimeout(() => finish(null), 60000);
 		function finish(choice: string | null): void {
 			if (!interactions.delete(request.id)) return;
 			clearTimeout(timer); signal?.removeEventListener("abort", abort);
+			prompt?.abort();
 			decision.resolve({ choice });
 		}
 		interactions.set(request.id, { request, finish });
 		signal?.addEventListener("abort", abort, { once: true });
 		if (signal?.aborted) finish(null);
+		else if (prompt && options.onInteraction) {
+			void options.onInteraction(request, prompt.signal).then(({ choice }) => {
+				finish(request.choices.some(item => item.id === choice) ? choice : null);
+			}, abort);
+		}
 		return decision.promise;
 	}
 	const runtime = new OmpRuntime({ stateDir, cwd: options.cwd, onInteraction: requestInteraction });

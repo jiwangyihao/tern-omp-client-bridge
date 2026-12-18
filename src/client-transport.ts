@@ -5,13 +5,20 @@ import { BridgeError, PROTOCOL_VERSION } from "./protocol.ts";
 import { JsonLineDecoder, TRANSPORT_SILENCE_TIMEOUT_MS, TransportPingSchema, type WireFrame } from "./wire.ts";
 
 export type ClientConnection =
-	| { kind: "ssh"; host: string; remoteCommand: string; sshExecutable?: string }
+	| { kind: "ssh"; host: string; remoteCommand: string; sshExecutable?: string; dedicatedKey?: { identityFile: string; knownHosts: string; port: number } }
 	| { kind: "loopback"; endpoint: Endpoint };
 export interface ClientTransport {
 	send(frame: WireFrame): Promise<void>;
 	close(): Promise<void>;
 }
 const MAX_BYTES = 64 * 1024 * 1024;
+
+// OpenSSH parses -o values as config lines, including path expansions inside quotes.
+function sshPath(file: string): string {
+	if (!file || /[\x00-\x1f\x7f%]|\$\{/.test(file)) throw new BridgeError("INVALID_SSH", "SSH paths must not contain control characters or expansions");
+	const value = process.platform === "win32" ? file.replaceAll("\\", "/") : file;
+	return '"' + value.replace(/["\\]/g, "\\$&") + '"';
+}
 
 /** A single outbound connection. Reconnection never belongs to this operation stream. */
 export function openClientTransport(connection: ClientConnection, receive: (frame: unknown) => void, disconnected: (error: Error) => void): ClientTransport {
@@ -72,7 +79,16 @@ export function openClientTransport(connection: ClientConnection, receive: (fram
 		};
 	} else {
 		if (!connection.host || connection.host.startsWith("-") || /[\s\x00-\x1f]/.test(connection.host) || !connection.remoteCommand || connection.remoteCommand.includes("\0")) throw new BridgeError("INVALID_SSH", "Provide an SSH alias and a remote relay command");
-		const child = spawn(connection.sshExecutable ?? "ssh", ["-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes", connection.host, connection.remoteCommand], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+		const args = ["-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes"];
+		const key = connection.dedicatedKey;
+		if (key) {
+			// Do not inherit a control socket, agent, login key or host trust from another profile.
+			args.push("-F", "none", "-S", "none", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "CertificateFile=none",
+				"-o", "PreferredAuthentications=publickey", "-o", "ClearAllForwardings=yes", "-o", "UpdateHostKeys=no",
+				"-o", "GlobalKnownHostsFile=none", "-o", "UserKnownHostsFile=" + sshPath(key.knownHosts),
+				"-o", "IdentityFile=" + sshPath(key.identityFile), "-o", "ConnectTimeout=10", "-p", String(key.port));
+		}
+		const child = spawn(connection.sshExecutable ?? "ssh", [...args, connection.host, connection.remoteCommand], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 		const exited = Promise.withResolvers<void>();
 		let stderrBytes = 0;
 		const decoder = new JsonLineDecoder(receiveFrame, MAX_BYTES);

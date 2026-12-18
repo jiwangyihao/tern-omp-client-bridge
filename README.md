@@ -1,12 +1,74 @@
 # Tern / OMP Client Bridge
 
-**正式版 `v0.6.7`** · [下载与版本说明](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.7) · [安装指南](docs/installation.md)
+**正式版 `v0.6.8`** · [下载与版本说明 / Downloads](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.8) · [独立客户端 / Standalone client](#standalone-client) · [插件安装指南](docs/installation.md)
 
 让远端 OMP 会话使用你手动绑定的客户端设备上的文件与原生工具，同时保留 Tern 的原生 OMP 界面。客户端主动通过 SSH 连接远端主机，只负责工具执行，不运行额外的推理 Agent。
 
 **已实现功能不等于所有平台均已通过验收**，部署前请阅读下方的验证范围与[兼容性说明](docs/compatibility.md)。
 
 **从 0.5.x 升级：** 多 Client 绑定使用协议 3。请在维护窗口将共享 Broker、OMP 扩展、Tern 插件及参与的 Client 升级到同一版本；只更新本机不能启用此功能。见[升级说明](docs/installation.md#升级与回退)。
+
+## Standalone client
+
+**独立纯客户端**：从上方发行页下载本机对应的一个文件和 `SHA256SUMS`，放进同一空目录。须有 OpenSSH（`ssh` 和 `ssh-keygen`）；无需安装 Bun、Tern 或 OMP。客户端不含 Bridge 服务端、主机配置、密钥或预授权。首次运行会将内置运行时资源解包到用户私有缓存。下方插件安装流程是另一种选择。
+
+**Client only**: download one matching asset and `SHA256SUMS` from the same trusted release into an empty directory. Install OpenSSH (`ssh` and `ssh-keygen`); no separate Bun, Tern or OMP install is needed. The executable extracts its bundled SDK to a private user cache. It contains no Bridge server, destination, keys or prior authorization. The plugin archives are a separate installation option.
+
+| 系统 / System | 文件 / Asset |
+| --- | --- |
+| Windows x64 | `bridge-client-windows-x64.exe` |
+| macOS Apple Silicon | `bridge-client-darwin-arm64` |
+| macOS Intel | `bridge-client-darwin-x64` |
+| Linux x64 (glibc) | `bridge-client-linux-x64` |
+
+### 校验并运行 / Verify and run
+
+不要跳过校验。缺少记录、重复或哈希不符时停止。将示例主机换成管理员提供的真实 SSH 用户和主机；`known_hosts` 须另行通过可信渠道核实。非默认端口加 `--port N`，对应记录为 `[HOST]:N`。
+
+Stop if the checksum is missing, duplicated or wrong. Replace the example destination with the administrator-provided SSH user and literal host. Independently verify the host key in `known_hosts`; do not accept an unverified scan. For a nonstandard port add `--port N` and pin `[HOST]:N`.
+
+Windows PowerShell:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$file = 'bridge-client-windows-x64.exe'
+$rows = @(Get-Content .\SHA256SUMS | Where-Object { $_ -match ('^[a-f0-9]{64}  ' + [regex]::Escape($file) + '$') })
+if ($rows.Count -ne 1 -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $rows[0].Substring(0,64)) { throw 'SHA-256 verification failed' }
+.\bridge-client-windows-x64.exe --version
+.\bridge-client-windows-x64.exe PUBLIC
+```
+
+macOS / Linux (选择上表中的文件名 / set `file` to the matching name above):
+
+```sh
+file=bridge-client-linux-x64
+expected=$(awk -v f="$file" '$2 == f {print $1}' SHA256SUMS)
+actual=$(shasum -a 256 "$file" | awk '{print $1}')
+[ -n "$actual" ] && [ "$actual" = "$expected" ] || { echo 'SHA-256 verification failed' >&2; exit 1; }
+chmod u+x "$file"
+"./$file" --version
+"./$file" PUBLIC
+```
+
+### 授权与停止 / Authorization and stopping
+
+1. `PUBLIC` 离线生成或核对本机身份，只输出一行 `ssh-ed25519` 公钥。**只把这一行交给可信管理员**，不要发送 `~/.tern-bridge-client`、私钥或身份文件。管理员在已经运行协议 3 broker 的主机上把该公钥限制到 `restrict,command="/absolute/path/to/tern-omp-bridge relay"`，按实际安装路径和 broker 状态目录调整。不要授予普通 shell 登录。客户端本身只请求 `false`，没有强制 relay 时不会获得会话。
+2. 管理员确认授权后才执行下方 `CONNECT`。连接不会自动绑定 OMP 会话；**broker 管理员可直接执行命令和传输文件，不依赖会话绑定**。仅连接完全信任的主机，使用普通本地账号。原生工具要求审批时在本机终端核对并选择；按 Enter 拒绝。没有交互终端或超时不会自动允许。
+3. 前台按 **Ctrl-C** 停止并断开重连；没有安装开机服务。停止不撤销密钥，也不回滚已执行的操作。永久撤销请让管理员删除相应的受限公钥并解除绑定。再次连接使用同一用户和状态目录；如需独立身份，两次命令均指定同一个全新私有目录 `--state-dir DIR`。
+
+1. `PUBLIC` creates or verifies the local identity offline. Share **only the single `ssh-ed25519` public line** with a trusted administrator, never the private keys or `~/.tern-bridge-client`. On an existing protocol-3 broker host, the administrator must restrict this key to `restrict,command="/absolute/path/to/tern-omp-bridge relay"`, adjusting the path and broker state directory. Do not grant a shell. The client requests `false`; only a forced relay should answer.
+2. Run `CONNECT` below only after authorization. There is no automatic OMP binding. **The broker administrator can execute commands and transfer files directly, without a session binding.** Trust the host accordingly; run as an ordinary user. Review native approval prompts locally. Enter denies; absence of a terminal or a timeout does not approve.
+3. Press **Ctrl-C** to stop the foreground client and its reconnects. No startup service is installed. Stopping does not revoke the key or undo work. For revocation have the administrator remove that key and unbind the device. Reuse the same account and state directory. For a separate identity, pass the same new private `--state-dir DIR` to both commands.
+
+```powershell
+.\bridge-client-windows-x64.exe CONNECT --host user@host.example --known-hosts .\known_hosts
+```
+
+```sh
+"./$file" CONNECT --host user@host.example --known-hosts ./known_hosts
+```
+
+**发行构建 / Release build** (Linux, Bun 1.4.3, Python 3.11+, tar): `bun install --frozen-lockfile --ignore-scripts` → `bun run build:release`. `release/` 包含四个客户端、两个插件归档和统一清单。The [tag workflow](.github/workflows/release.yml) checks all four clients natively before publishing those seven assets. Use a fresh output directory; old releases are not overwritten.
 
 ## 在哪台机器安装
 
@@ -21,7 +83,7 @@
 
 ## 三步开始
 
-1. **在本机安装原生插件**。从[版本下载页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.7)选择 `.tar.gz` 或 `.zip` 附件，按 `SHA256SUMS` 校验并解压，再用本机 Tern 的原生 `tern plugin install` 安装包目录。完整命令见[安装指南](docs/installation.md)。从未初始化的安装不会自动选择主机、创建身份或下载依赖。
+1. **在本机安装原生插件**。从[版本下载页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.8)选择 `.tar.gz` 或 `.zip` 附件，按 `SHA256SUMS` 校验并解压，再用本机 Tern 的原生 `tern plugin install` 安装包目录。完整命令见[安装指南](docs/installation.md)。从未初始化的安装不会自动选择主机、创建身份或下载依赖。
 2. **首次选择 OMP → Start / repair Bridge**。在原生侧栏核对远端主机并完成 SSH 检查，明确授权首次完整安装。已经初始化的安装会自动维护同一本机客户端；可验证的旧安装自动迁移，不再要求为缺少恢复记录重新执行完整 Setup。恢复不会重装远端组件、生成新身份或改变会话绑定。
 3. **新建远端 OMP 会话并显式绑定设备**。新会话加载扩展后，通过 Bridge 菜单的 **Agent device…** 或 **OMP: Select agent device** 手动选择供 Agent 使用的客户端。**Awaiting OMP session** 仅表示安装和客户端注册完成，仍需真实会话握手与就绪检查。初始化不会重启现有会话，也不会自动绑定设备。
 
@@ -84,7 +146,7 @@
 - [验证记录与待验收项](docs/verification.md)
 - [领域术语](CONTEXT.md)与[架构决策](docs/adr/)
 - [接口调研与限制](docs/research/interface-verification.md)
-- [Agent 工作约定](https://github.com/jiwangyihao/tern-omp-client-bridge/blob/v0.6.7/AGENTS.md)
+- [Agent 工作约定](https://github.com/jiwangyihao/tern-omp-client-bridge/blob/v0.6.8/AGENTS.md)
 
 [源代码](https://github.com/jiwangyihao/tern-omp-client-bridge) · [问题反馈与实现跟踪](https://github.com/jiwangyihao/tern-omp-client-bridge/issues) · [产品规格 Issue #1](https://github.com/jiwangyihao/tern-omp-client-bridge/issues/1)
 
