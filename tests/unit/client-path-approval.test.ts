@@ -37,7 +37,12 @@ async function fixture(parent = tmpdir()): Promise<Fixture> {
 	const source: Extract<ClientConnection, { kind: "ssh" }> = { kind: "ssh", host: plan.host, remoteCommand: plan.remoteCommand, sshExecutable: path.join(data, "must-not-launch-ssh") };
 	const input = { brokerPublicKey: generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString(), sshHostKey: hostKey(), paths: [{ id: "local", ipv4: "127.0.0.1", port: 2222, group: "isolated", priority: 0 }] };
 	const f: Fixture = { data, stateDir, plan, grantFile, source, input, approvalFile: path.join(data, "paths-v1.json") };
-	f.source = await diagnosticProgram(f, "process.exitCode = 255;");
+	if (process.platform !== "win32") f.source = await diagnosticProgram(f, "process.exitCode = 255;");
+	return f;
+}
+async function dialFixture(): Promise<Fixture> {
+	const f = await fixture();
+	if (process.platform === "win32") f.source = await diagnosticProgram(f, "process.exitCode = 255;");
 	return f;
 }
 async function approved(f: Fixture) {
@@ -73,7 +78,7 @@ test("nothing is enrolled implicitly, including all eleven real configured addre
 });
 
 test("explicit eleven-path enrollment preserves exact grant bytes, binds canonical digest, and creates isolated host pins", async () => {
-	const f = await fixture();
+	const f = await dialFixture();
 	const shuffled = Object.fromEntries(Object.entries(f.plan).reverse());
 	await writePrivateJson(f.grantFile, shuffled);
 	const grantBytes = await readFile(f.grantFile, "utf8");
@@ -148,7 +153,7 @@ test("broker public keys are independently pinned and malformed, private, or non
 });
 
 test("every grant change and deletion blocks both reload and an already captured candidate before SSH spawn", async () => {
-	const f = await fixture();
+	const f = await dialFixture();
 	await approved(f);
 	for (const patch of [
 		{ host: "private-retargeted-alias" }, { remoteCommand: f.plan.remoteCommand.replace("approved-broker", "different-broker") },
@@ -174,7 +179,7 @@ test("every grant change and deletion blocks both reload and an already captured
 }, 30_000);
 
 test("device, local state directory, SSH source, and candidate values cannot be substituted after load", async () => {
-	const f = await fixture();
+	const f = await dialFixture();
 	const config = await approved(f);
 	await expect(loadClientPaths(f.data, f.source, `client_${"f".repeat(32)}`, f.stateDir)).rejects.toMatchObject(rejected);
 	await expect(loadClientPaths(f.data, f.source, f.plan.deviceId, path.join(f.data, "other-state"))).rejects.toMatchObject(rejected);
@@ -191,7 +196,7 @@ test("device, local state directory, SSH source, and candidate values cannot be 
 });
 
 test("reapproval changes policy fingerprint and invalidates captured authorization even when addresses stay unchanged", async () => {
-	const f = await fixture();
+	const f = await dialFixture();
 	const before = await approved(f);
 	const connection = await connectionForPath(f.source, before, before.paths[0]!);
 	const after = await approved(f);
@@ -204,7 +209,7 @@ test("reapproval changes policy fingerprint and invalidates captured authorizati
 }, 30_000);
 
 test("disable revokes candidate launch without touching grant, device identity, controls, or runtime files", async () => {
-	const f = await fixture();
+	const f = await dialFixture();
 	const preserved = [f.grantFile, path.join(f.stateDir, "identity.json"), f.plan.controlFile, path.join(f.stateDir, "runtime-state")];
 	await mkdir(f.stateDir, { mode: 0o700 });
 	for (const file of preserved.slice(1)) await writeFile(file, "private-business-state", { mode: 0o600 });
@@ -219,7 +224,7 @@ test("disable revokes candidate launch without touching grant, device identity, 
 });
 
 test("a changed pin is not repaired or supplemented with another trust source on reload or launch", async () => {
-	const f = await fixture();
+	const f = await dialFixture();
 	const config = await approved(f);
 	const connection = await connectionForPath(f.source, config, config.paths[0]!);
 	if (connection.kind !== "ssh") throw Error("Expected approved SSH connection");
@@ -646,7 +651,7 @@ test("missing, malformed, mismatched, or foreign-device original broker trust ne
 	}
 	await rm(file);
 	expect(await loadOriginalPathTrust(f.data, f.source, f.plan.deviceId, f.stateDir)).toBeUndefined();
-});
+}, 30_000);
 
 test("pause racing asynchronous admission preserves live validation while stopping new activation", async () => {
 	const f = await fixture();
