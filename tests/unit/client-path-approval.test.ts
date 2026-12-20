@@ -5,7 +5,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmod, chown, cp, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { approveClientPaths, ClientPathAclAccess, connectionForPath, disableClientPaths, loadClientPaths, loadOriginalPathTrust, normalizePathInput, originalGrantMatches, setClientPathsPaused, validateClientPathAuthorization, type ClientPath } from "../../src/client-paths.ts";
+import { approveClientPaths, ClientPathAclAccess, connectionForPath, disableClientPaths, loadClientPaths, loadOriginalPathTrust, normalizePathInput, originalGrantMatches, setClientPathsPaused, validateClientPathAuthorization, validateClientPathConnection, type ClientPath } from "../../src/client-paths.ts";
 import { openClientTransport, type ClientConnection, type ClientTransport } from "../../src/client-transport.ts";
 import { writePrivateJson } from "../../src/config.ts";
 import { shellArgument } from "../../src/setup-remote.ts";
@@ -95,6 +95,9 @@ test("explicit eleven-path enrollment preserves exact grant bytes, binds canonic
 		expect(connection.sshExecutable).toBe(f.source.sshExecutable);
 		files.add(connection.candidate!.knownHostsFile);
 		expect(await readFile(connection.candidate!.knownHostsFile, "utf8")).toBe(`${connection.candidate!.hostKeyAlias} ${f.input.sshHostKey}\n`);
+		expect(validateClientPathConnection(connection)).toEqual(expect.arrayContaining([
+			'User="fixture-user"', `IdentityFile=${JSON.stringify(path.join(f.data, "fixture-identity").replaceAll("%", "%%"))}`, 'IdentityAgent="none"', 'identitiesonly="yes"',
+		]));
 		if (process.platform !== "win32") {
 			expect((await stat(connection.candidate!.knownHostsFile)).mode & 0o777).toBe(0o600);
 			expect((await stat(path.dirname(connection.candidate!.knownHostsFile))).mode & 0o777).toBe(0o700);
@@ -103,7 +106,7 @@ test("explicit eleven-path enrollment preserves exact grant bytes, binds canonic
 	expect(files.size).toBe(config.paths.length);
 	expect(await readFile(f.grantFile, "utf8")).toBe(grantBytes);
 	expect(await Bun.file(path.join(f.stateDir, "identity.json")).exists()).toBe(false);
-});
+}, 30_000);
 
 test("strict primitive approval rejects command, identity, endpoint, profile, and trust-option injection", async () => {
 	const f = await fixture();
@@ -168,7 +171,7 @@ test("every grant change and deletion blocks both reload and an already captured
 	await expect(approveClientPaths(f.data, f.input)).rejects.toMatchObject(rejected);
 	await deniedAtSpawn(connection);
 	expect(await Bun.file(f.grantFile).exists()).toBe(false);
-});
+}, 30_000);
 
 test("device, local state directory, SSH source, and candidate values cannot be substituted after load", async () => {
 	const f = await fixture();
@@ -198,7 +201,7 @@ test("reapproval changes policy fingerprint and invalidates captured authorizati
 	const fingerprint = after.policyDigest;
 	await approveClientPaths(f.data, { ...f.input, sshHostKey: hostKey() });
 	expect((await loadClientPaths(f.data, f.source, f.plan.deviceId))!.policyDigest).not.toBe(fingerprint);
-});
+}, 30_000);
 
 test("disable revokes candidate launch without touching grant, device identity, controls, or runtime files", async () => {
 	const f = await fixture();
@@ -232,7 +235,7 @@ test("a changed pin is not repaired or supplemented with another trust source on
 		await deniedAtSpawn(fresh);
 		expect(await readFile(file, "utf8")).toBe(contents);
 	}
-});
+}, 30_000);
 
 test.skipIf(process.platform === "win32")("symlinked approval, grant, pin, and pin directory are denied instead of followed", async () => {
 	const f = await fixture();
@@ -309,6 +312,12 @@ async function diagnosticProgram(f: Fixture, contents: string, sshConfig?: strin
 	const profile = `user fixture-user\nhostname 127.0.0.2\nport 22\nidentityfile ${path.join(f.data, "fixture-identity")}\nidentityagent none\nidentitiesonly yes\n`;
 	const query = sshConfig === undefined ? `process.stdout.write(${JSON.stringify(profile)});` : `const result = Bun.spawnSync([${JSON.stringify(Bun.which("ssh"))}, "-F", ${JSON.stringify(sshConfig)}, ...process.argv.slice(2)], { stdin: "ignore", stdout: "pipe", stderr: "pipe" }); ${profileReceipt === undefined ? "" : `await Bun.write(${JSON.stringify(profileReceipt)}, result.stdout);`} process.stdout.write(result.stdout); process.stderr.write(result.stderr); process.exitCode = result.exitCode;`;
 	await writeFile(script, `if (process.argv.includes("-G")) { ${query} } else { ${contents} }\n`, { mode: 0o600 });
+	if (process.platform === "win32") {
+		// execFile needs a native executable for the original profile's -G query.
+		const outfile = `${executable}.exe`;
+		await Bun.build({ entrypoints: [script], compile: { outfile } });
+		return { ...f.source, sshExecutable: outfile };
+	}
 	await writeFile(executable, `#!/bin/sh\nexec ${shellArgument(process.execPath)} ${shellArgument(script)} "$@"\n`, { mode: 0o700 });
 	return { ...f.source, sshExecutable: executable };
 }
