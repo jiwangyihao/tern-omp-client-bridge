@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { BROKER_PROOF_KEY_FILE, provisionBrokerProofKey } from "../../src/broker-proof-key.ts";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -78,8 +78,23 @@ async function watchOwner(endpoint: Endpoint): Promise<void> {
 	await ready.promise;
 }
 
-test.each([false, true])("v3 device proof retains registration and duplicate protection (provisioned=%s)", async provisioned => {
-	const f = await fixture(provisioned);
+for (const provisioned of [false, true]) describe(`v3 device proof (provisioned=${provisioned})`, () => {
+	let f: Awaited<ReturnType<typeof fixture>>;
+	// Windows starts PowerShell for each private ACL. Keep cold setup outside the protocol deadline.
+	beforeEach(async () => {
+		const start = performance.now();
+		f = await fixture(provisioned);
+		if (process.platform === "win32") console.info(`v3 fixture (provisioned=${provisioned}): ${(performance.now() - start).toFixed(1)}ms`);
+	}, process.platform === "win32" ? 15_000 : 5_000);
+
+	test("retains registration and duplicate protection", async () => {
+		const start = performance.now();
+		await checkRegistration(f, provisioned);
+		if (process.platform === "win32") console.info(`v3 protocol (provisioned=${provisioned}): ${(performance.now() - start).toFixed(1)}ms`);
+	});
+});
+
+async function checkRegistration(f: Awaited<ReturnType<typeof fixture>>, provisioned: boolean) {
 	const first = await f.open();
 	expect(supportsPathProof(first.challenge)).toBe(provisioned);
 	const reply = await register(first, f.identity);
@@ -95,7 +110,7 @@ test.each([false, true])("v3 device proof retains registration and duplicate pro
 		await expect(unsupported.peer.request("path.prove", {})).rejects.toMatchObject({ code: "PATH_PROOF_UNAVAILABLE" });
 		await expect(register(unsupported, f.identity)).rejects.toMatchObject({ code: "PATH_PROOF_REQUIRED" });
 	}
-});
+}
 
 test.skipIf(process.platform !== "linux")("a shadow probe cannot register, execute, dispose, renew the owner, or change its binding", async () => {
 	const f = await fixture();
