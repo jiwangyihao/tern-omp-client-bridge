@@ -74,6 +74,10 @@ chmod u+x "$file"
 "./$file" CONNECT --host user@host.example --known-hosts ./known_hosts
 ```
 
+旧计划任务 / Legacy scheduled task: `connect --state-dir DIR` 仅使用原 `standalone-profile.json`、根目录 `identity.json`、原 SSH 私钥和已验证的 `knownHosts`。不要在该目录运行 `PUBLIC` 或混入 `device/`、`paths/`。先停止旧进程并保留旧程序；回滚时停止新进程，用旧程序和原参数重启。此入口不改写旧配置。
+
+For an existing legacy task only, retain the old binary and arguments. Stop one version before starting the other. The saved `preferredIp` changes only the destination, not host-key trust; only a pre-connect network failure permits retrying the original host. No profile conversion is required for rollback.
+
 **发行构建 / Release build** (Linux, Bun 1.4.3, Python 3.11+, tar): `bun install --frozen-lockfile --ignore-scripts` → `bun run build:release`. `release/` 包含四个客户端、两个插件归档和统一清单。The [tag workflow](.github/workflows/release.yml) checks all four clients natively before publishing those seven assets. Use a fresh output directory; old releases are not overwritten.
 
 ## 在哪台机器安装

@@ -466,13 +466,16 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		} });
 	}
 
-	async function dial(): Promise<void> {
+	async function dial(originalRoute = false): Promise<void> {
 		if (closed) return;
 		let route: DialRoute | number;
 		try { route = paths ? await paths.next() : { connection: options.connection }; }
 		catch { if (!closed) reconnect = setTimeout(() => void dial(), 5_000); return; }
 		if (closed) return;
 		if (typeof route === "number") { reconnect = setTimeout(() => void dial(), route); return; }
+		if (originalRoute && !paths && route.connection.kind === "ssh" && route.connection.dedicatedKey?.preferredIp) {
+			route = { connection: { ...route.connection, dedicatedKey: { ...route.connection.dedicatedKey, preferredIp: undefined } } };
+		}
 		connect(route);
 	}
 
@@ -559,7 +562,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			}
 			// Break before make. No parallel registered path and no queue of operations to replay.
 			track(Promise.allSettled([retiring, paths?.stopObserving()]).then(() => {
-				if (!closed) reconnect = setTimeout(() => void dial(), 1000);
+				if (!closed) reconnect = setTimeout(() => void dial(error instanceof BridgeError && error.code === "PREFERRED_UNREACHABLE"), 1000);
 			}));
 		}
 		peer = owner;

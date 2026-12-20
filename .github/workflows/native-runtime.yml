@@ -9,6 +9,57 @@ permissions:
   contents: read
 
 jobs:
+  windows-package:
+    if: github.ref == 'refs/heads/m13-r155-HomeNative'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run build:release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-candidate
+          path: |
+            release/bridge-client-windows-x64.exe
+            release/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-legacy:
+    needs: windows-package
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-candidate
+          path: release
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: python scripts/release.py --smoke windows-x64
+      - run: bun test tests/integration/standalone.test.ts -t 'legacy task|scheduled connect'
+        env:
+          TEST_STANDALONE_EXE: ${{ github.workspace }}\release\bridge-client-windows-x64.exe
+          PI_CODING_AGENT_DIR: ${{ runner.temp }}/tern-bridge-native-agent
+          TERN_OMP_BRIDGE_HOME: ${{ runner.temp }}/tern-bridge-state
+
   native-runtime:
     name: Native runtime (${{ matrix.os }})
     strategy:
