@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { generateKeyPairSync } from "node:crypto";
+import { connectionForPath, loadClientPaths, validateClientPathConnection } from "../../src/client-paths.ts";
 import { openDevice } from "../../src/standalone-profile.ts";
 
 let root: string;
@@ -69,4 +71,33 @@ test("server, implicit credentials and ambiguous options are rejected before cre
 		expect(result.stderr).toContain("USAGE:");
 	}
 	expect(await readdir(root)).toEqual([]);
+}, 30000);
+
+test("standalone path approval preserves dedicated credentials, exact host pins and revocation", async () => {
+	const publicKey = await cli("PUBLIC", "--state-dir", state);
+	const pins = join(root, "known hosts"), file = join(root, "review.json"), data = join(state, "paths");
+	await writeFile(pins, `test.invalid ${publicKey.stdout}`, { mode: 0o600 });
+	await writeFile(file, JSON.stringify({ brokerPublicKey: generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }),
+		sshHostKey: publicKey.stdout.trim(), paths: [{ id: "local", group: "test", ipv4: "127.0.0.1", port: 2222, priority: 0 }] }));
+	const args = ["--state-dir", state];
+	expect((await cli("paths-approve", ...args, "--host", "test.invalid", "--known-hosts", pins, "--file", file, "--relay-root", "/test")).code).toBe(0);
+	const device = await openDevice(state, false);
+	try {
+		const source = { kind: "ssh" as const, host: "test.invalid", remoteCommand: "false", dedicatedKey: { identityFile: device.identityFile, knownHosts: pins, port: 22 } };
+		const load = () => loadClientPaths(data, source, device.identity.device.id, state);
+		const policy = (await load())!;
+		const candidate = await connectionForPath(source, policy, policy.paths[0]!);
+		if (candidate.kind !== "ssh") throw Error("Expected SSH");
+		const options = validateClientPathConnection(candidate);
+		expect(options).toContain("IdentityAgent=none");
+		expect(options).toContain(`IdentityFile="${device.identityFile.replaceAll("\\", "/")}"`);
+		await expect(loadClientPaths(data, { ...source, dedicatedKey: { ...source.dedicatedKey, port: 2222 } }, device.identity.device.id, state)).rejects.toMatchObject({ code: "CLIENT_PATHS_INVALID" });
+		for (const action of ["pause", "resume"]) {
+			expect((await cli(`paths-${action}`, ...args)).code).toBe(0);
+			expect((await load())?.paused).toBe(action === "pause");
+		}
+		expect((await cli("paths-revoke", ...args)).code).toBe(0);
+		expect(await load()).toBeUndefined();
+		expect(() => validateClientPathConnection(candidate)).toThrow();
+	} finally { await device.release(); }
 }, 30000);

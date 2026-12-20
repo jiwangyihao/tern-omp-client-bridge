@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { approvedBrokerRoot } from "../../src/route-grant.ts";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -10,7 +11,7 @@ import { startClientService } from "../../src/client.ts";
 import { saveClientResumePlan } from "../../src/client-resume.ts";
 import { loadClientIdentity, writePrivateJson } from "../../src/config.ts";
 import { LocalUiStateSchema } from "../../src/schemas.ts";
-import { admitExistingClientRoute, approvedBrokerRoot, proveSameBroker, readBrokerIdentity, saveSetupClientResumePlan } from "../../src/setup-alias.ts";
+import { admitExistingClientRoute, proveSameBroker, readBrokerIdentity, saveSetupClientResumePlan } from "../../src/setup-alias.ts";
 import { ensureManagedService, serviceHealth } from "../../src/setup-managed.ts";
 import { inspectSetupPackage } from "../../src/setup-payload.ts";
 import { shellArgument } from "../../src/setup-remote.ts";

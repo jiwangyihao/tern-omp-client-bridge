@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+import { ClientResumePlanSchema, type ClientResumePlan } from "../../src/route-grant.ts";
 import { afterEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ClientResumePlanSchema, resumeClient, saveClientResumePlan, validateClientResumeLaunch, type ClientResumePlan } from "../../src/client-resume.ts";
+import { resumeClient, saveClientResumePlan, validateClientResumeLaunch } from "../../src/client-resume.ts";
 import { loadClientIdentity, writePrivateJson } from "../../src/config.ts";
 import { ensureManagedService, runManagedService } from "../../src/setup-managed.ts";
 import { inspectSetupPackage } from "../../src/setup-payload.ts";

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { ClientResumePlanSchema } from "../../src/route-grant.ts";
 import { afterEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -16,7 +17,6 @@ import { ensureManagedService, ManagedResultSchema, serviceHealth } from "../../
 import { packageArchive, shellArgument } from "../../src/setup-remote.ts";
 import { processExists, readOptionalJson, SetupProgressSchema } from "../../src/setup-state.ts";
 import { SetupResultSchema, setupRegistration } from "../../src/setup.ts";
-import { ClientResumePlanSchema } from "../../src/client-resume.ts";
 import { inspectSetupPackage } from "../../src/setup-payload.ts";
 import { LocalUiStateSchema } from "../../src/schemas.ts";
 

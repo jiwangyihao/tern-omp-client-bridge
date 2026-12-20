@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { validateHost, AbsolutePathSchema, ClientResumePlanSchema, type ClientResumePlan } from "./route-grant.ts";
 import { createHash } from "node:crypto";
 import { lstat, realpath, rm } from "node:fs/promises";
 import path from "node:path";
@@ -8,18 +9,9 @@ import { loadClientIdentity, writePrivateJson } from "./config.ts";
 import { BridgeError } from "./protocol.ts";
 import { ensureManagedService, serviceHealth, type ManagedOptions, type ManagedResult } from "./setup-managed.ts";
 import { inspectSetupPackage } from "./setup-payload.ts";
-import { validateHost } from "./setup-remote.ts";
 import { acquireSetupLock, processExists, readOptionalJson } from "./setup-state.ts";
 import { recoverLegacyClientPlan } from "./client-legacy.ts";
 
-const AbsolutePathSchema = z.string().min(1).max(32768).refine(value => path.isAbsolute(value) && !/[\x00-\x1f\x7f]/.test(value) && path.resolve(value) === value);
-export const ClientResumePlanSchema = z.object({
-	schema: z.literal(1), kind: z.literal("client-resume"),
-	host: z.string().min(1).max(255), remoteCommand: z.string().min(1).max(32768).refine(value => !/[\x00-\x1f\x7f]/.test(value)),
-	stateDir: AbsolutePathSchema, controlFile: AbsolutePathSchema, packageRoot: AbsolutePathSchema, runtime: AbsolutePathSchema,
-	deviceId: z.string().regex(/^client_[a-f0-9]{32}$/), packageDigest: z.string().regex(/^[a-f0-9]{64}$/),
-}).strict().refine(plan => plan.controlFile === path.join(plan.stateDir, "client.json"));
-export type ClientResumePlan = z.infer<typeof ClientResumePlanSchema>;
 export type ClientResumeResult = Omit<ManagedResult, "kind" | "updateDeferred"> & { kind: "client-resumed"; updateDeferred?: "busy" | "rollback" | "legacy" | "unmanaged"; retryAfterMs?: number };
 const OwnedClientSnapshot = z.object({ schema: z.literal(1), kind: z.literal("client"), ownership: z.literal("managed"), pid: z.number().int().positive(), instance: z.string().uuid(), host: z.string(), packageRoot: AbsolutePathSchema, runtime: AbsolutePathSchema, packageDigest: z.string().regex(/^[a-f0-9]{64}$/) });
 const UpdateFallback = z.object({ schema: z.literal(1), requestedDigest: z.string().regex(/^[a-f0-9]{64}$/), packageRoot: AbsolutePathSchema, packageDigest: z.string().regex(/^[a-f0-9]{64}$/), retryAfter: z.number().finite().nonnegative() }).strict();

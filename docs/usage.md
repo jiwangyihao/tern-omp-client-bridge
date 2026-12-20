@@ -895,6 +895,27 @@ Executable discovery is not device acceptance. Logs, screenshots, and transfers
 must be verified against an actual authorized Android device.
 
 
+## Approved SSH paths (Phase A)
+
+Optional and disabled by default. One client keeps one registered execution connection. An address change does not change the paired device, the session binding, or the relay command. There is no warm registered standby and no replay of a dropped call. Both ends must support `path-proof/1` to use another endpoint.
+
+1. On the broker host, in its **approved maintenance window**, run `tern-omp-bridge broker-path-key --state-dir ABS_PATH`. It provisions a separate private Ed25519 key if absent and emits only its public PEM. A broker started with this key advertises the capability; provisioning does not restart an existing broker. Transfer the **public** PEM by a trusted channel. Obtain the approved SSH host's Ed25519 **public** key independently as well. Do not learn either key from a candidate probe.
+2. On each participating client, use its original `client-resume.json` grant and owner-private plugin data directory. The original SSH profile, authenticated account, credential selection, original device ID and literal managed relay root remain authoritative. Unknown or unsupported profiles are refused, not repaired. Per-route known-host pins are separate from the owner's global trust store. Windows ACL checks are for opted-in paths; do not grant broader access to make a candidate work.
+3. Build the eleven-address template **offline**, review its JSON, then explicitly approve it. `--ports` takes a local JSON object with integer port values for `original`, `new`, and `tailnet`; optional `overrides` are keyed by candidate IP. For example: `{"original":2222,"new":2223,"tailnet":2224,"overrides":{"173.231.15.27":2443}}`. Replace these illustrative ports with the effective ports of this client's approved SSH profiles (`ssh -G ALIAS` on an already trusted profile). The template lists O1–O5 `173.231.15.26`–`.30`, N1–N5 `187.52.42.34`–`.38`, and T1 `100.67.121.77`. It enrolls nothing, sends no probes and needs no device key. Other installations can approve a different list. Addresses within one prefix are not independent failure domains.
+
+```sh
+tern-omp-bridge paths-template --ports "$PORTS_JSON" --broker-public-key "$BROKER_PUB" --ssh-host-key "$HOST_PUB" > "$REVIEW_FILE"
+tern-omp-bridge paths-approve --plugin-data "$PLUGIN_DATA" --file "$REVIEW_FILE"
+```
+
+`paths-pause --plugin-data PATH` stops automatic candidate selection and probing; it is **not revocation**. It keeps a healthy active candidate, even if the original is unavailable. `paths-resume --plugin-data PATH` resumes scheduling. `paths-revoke --plugin-data PATH` withdraws the candidate grant: new inbound and outbound business requests fail closed on that path; the original authorized SSH route is the fallback. No command copies identities, changes bindings or relaxes host keys. The normal managed client takes this directory from its resume grant; a foreground `client --host ALIAS --remote-command COMMAND --state-dir STATE --plugin-data PATH` must match the same grant. The authenticated local client endpoint `GET /v1/paths` reports the active path, capability mode, optional scores and error category; a null score is not a zero RTT.
+
+On a healthy authenticated primary, only short proof-only surveys run. Each turn measures at most one other path, with one initial nonce RTT and up to seven further independent nonce echoes (15 s total transport budget). Surveys rotate at about 30 s with jitter. In the last ten minutes a path needs eight successful L3 samples before it can be ranked: p90 RTT + twice successive-sample jitter + 1000 ms times the failed-sample fraction. Ineligible or unknown paths are not assigned a score; on a break they may be **verified** in approved rescue order. A better score never tears down a healthy primary. Trust violations quarantine an address until renewed approval; a verified broker generation change discards old scores and execution contexts, not the host-key quarantine. A genuine legacy original broker can still accept v3 registration on the already approved original SSH path. Missing or malformed proof on a candidate never registers it. An advertised, invalid proof on the original is not a reason to try unsigned registration.
+
+Changing paths within the same generation and client process preserves idle native kernels and their original device ownership. `OUTCOME_UNKNOWN` means an already-sent operation may have taken effect. Do not issue it again automatically; cancellation is not rollback. Phase A does not promise to continue an in-flight tool, restore a kernel across broker/client restart, or recover a lost upload/clipboard result. Neither broker TCP nor the private administrator socket is exposed or forwarded by this feature.
+
+Offline selection and enrollment checks: `bun test tests/unit/client-paths.test.ts tests/unit/path-survey.test.ts tests/unit/path-enrollment-cli.test.ts tests/unit/client-path-approval.test.ts`. The real, isolated Linux OpenSSH acceptance and its portable file list are in [tests/ssh-phase-a/README.md](../tests/ssh-phase-a/README.md). No production devices are prerequisites.
+
 ## Shutdown, reconnect, and recovery
 
 Stop foreground `server`/`client` with Ctrl+C. Services also close on stdin EOF or

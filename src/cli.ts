@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 // SPDX-License-Identifier: MPL-2.0
+import { readPathInput } from "./path-input.ts";
+import { provisionBrokerProofKey } from "./broker-proof-key.ts";
 import path from "node:path";
 import { z } from "zod";
 import { assertSupportedRuntime, defaultStateDir, loadClientIdentity } from "./config.ts";
@@ -14,6 +16,8 @@ import { resumeClient } from "./client-resume.ts";
 import { inspectLegacyClientMigration } from "./client-migration.ts";
 import { BINDING_HELP, bindingCommand, bindingTerminalText, parseBindingArguments } from "./binding-cli.ts";
 import { CLIENT_CONTROL_HELP, isClientControlVerb, parseClientControlArguments, runClientControlCommand } from "./client-control-cli.ts";
+import { approveClientPaths, disableClientPaths, setClientPathsPaused } from "./client-paths.ts";
+import { buildElevenPathInput } from "./path-enrollment.ts";
 
 const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
 
@@ -32,11 +36,15 @@ const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
   resume-client --plugin-data PATH
   migrate-legacy-client --plugin-data PATH
         [--confirmation SHA256 --acknowledge-context-loss yes]
+  broker-path-key --state-dir ABS_PATH                 explicitly provision/show the public broker pin
+  paths-template --ports FILE --broker-public-key FILE --ssh-host-key FILE
+  paths-approve --plugin-data ABS_PATH --file FILE     approve the reviewed candidate manifest locally
+  paths-pause | paths-resume | paths-revoke --plugin-data ABS_PATH
   server [--state-dir PATH] [--port N]
   relay [--state-dir PATH]
   client --host SSH_ALIAS
          [--name NAME] [--state-dir PATH] [--cwd PATH]
-         [--remote-command COMMAND]
+         [--remote-command COMMAND] [--plugin-data ABS_PATH]
   install-omp [--target AGENT_DIRECTORY] [--state-dir PATH]
   install-tern [--target TERN_DIRECTORY] [--control-file PATH] [--tern-executable ABSOLUTE_PATH]
   help | --help | -h
@@ -87,7 +95,11 @@ never install/start background services or change unrelated settings.
 const OPTIONS: Record<string, readonly string[]> = {
 	server: ["state-dir", "port"],
 	relay: ["state-dir"],
-	client: ["host", "name", "state-dir", "cwd", "remote-command"],
+	client: ["host", "name", "state-dir", "cwd", "remote-command", "plugin-data"],
+	"broker-path-key": ["state-dir"],
+	"paths-template": ["ports", "broker-public-key", "ssh-host-key"],
+	"paths-approve": ["plugin-data", "file"],
+	"paths-pause": ["plugin-data"], "paths-resume": ["plugin-data"], "paths-revoke": ["plugin-data"],
 	"install-omp": ["target", "state-dir"],
 	"install-tern": ["target", "control-file", "tern-executable"],
 	setup: ["host", "plugin-data", "package-root", "remote-root", "agent-dir", "tern-dir", "tern-executable"],
@@ -188,6 +200,26 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 		return value;
 	}
 	switch (command) {
+		case "broker-path-key": {
+			const root = required("state-dir");
+			if (!path.isAbsolute(root)) throw new BridgeError("USAGE", "Specify the absolute broker state directory.");
+			process.stdout.write(await provisionBrokerProofKey(root));
+			return;
+		}
+		case "paths-template": {
+			const [ports, brokerKey, sshKey] = await Promise.all([readPathInput(required("ports")), readPathInput(required("broker-public-key")), readPathInput(required("ssh-host-key"))]);
+			console.log(JSON.stringify(buildElevenPathInput(ports, brokerKey, sshKey), null, 2));
+			return;
+		}
+		case "paths-approve": case "paths-pause": case "paths-resume": case "paths-revoke": {
+			const data = required("plugin-data");
+			if (!path.isAbsolute(data)) throw new BridgeError("USAGE", "Specify the absolute original plugin data directory.");
+			if (command === "paths-approve") await approveClientPaths(data, JSON.parse(await readPathInput(required("file"))));
+			else if (command === "paths-revoke") await disableClientPaths(data);
+			else await setClientPathsPaused(data, command === "paths-pause");
+			console.log(JSON.stringify({ kind: command, ok: true }));
+			return;
+		}
 		case "setup": {
 			console.log(JSON.stringify(await setup({ host: required("host"), pluginData: required("plugin-data"), packageRoot: required("package-root"), remoteRoot: options.get("remote-root"), agentDir: options.get("agent-dir"), ternDir: options.get("tern-dir"), ternExecutable: options.get("tern-executable") })));
 			return;
@@ -236,6 +268,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 				const identity = await loadClientIdentity(stateDir, options.has("name") ? { name: options.get("name")! } : {});
 				return startClientService({
 					identity, stateDir, serverName: host,
+					pathPluginData: options.get("plugin-data"),
 					...(options.has("cwd") ? { cwd: path.resolve(options.get("cwd")!) } : {}),
 					connection: { kind: "ssh", host, remoteCommand: options.get("remote-command") ?? "tern-omp-bridge relay" },
 				});

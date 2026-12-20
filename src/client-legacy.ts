@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
+import { type ClientResumePlan, remotePath, validateHost } from "./route-grant.ts";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { loadClientIdentity } from "./config.ts";
-import type { ClientResumePlan } from "./client-resume.ts";
 import { BridgeError } from "./protocol.ts";
 import { inspectSetupPackage } from "./setup-payload.ts";
-import { remotePath, setupCommand, shellArgument, sshCommand, validateHost } from "./setup-remote.ts";
+import { setupCommand, shellArgument, sshCommand } from "./setup-remote.ts";
 import { privateDirectory, readOptionalJson } from "./setup-state.ts";
 
 const AbsolutePath = z.string().min(1).max(32768).refine(value => path.isAbsolute(value) && path.resolve(value) === value && !/[\x00-\x1f\x7f]/.test(value));

@@ -76,7 +76,7 @@ def smoke(output, target):
         if version != f'bridge-client {VERSION} (protocol 3, {target.replace("windows", "win32")})':
             raise SystemExit(f'Unexpected client version: {version}')
         help_text = run('--help')
-        if 'PUBLIC' not in help_text or 'CONNECT' not in help_text or 'Ctrl-C' not in help_text:
+        if 'paths-approve' not in help_text or 'PUBLIC' not in help_text or 'CONNECT' not in help_text or 'Ctrl-C' not in help_text:
             raise SystemExit('Missing client usage')
         run('server', success=False)
         state = Path(private) / 'new device'

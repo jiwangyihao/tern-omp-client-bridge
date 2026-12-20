@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { validateHost, remotePath } from "./route-grant.ts";
 import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
 import { lstat, open, readFile, rm } from "node:fs/promises";
@@ -13,16 +14,6 @@ const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o",
 export function shellArgument(value: string): string {
 	if (value.includes("\0")) throw new BridgeError("USAGE", "Shell arguments cannot contain NUL bytes.");
 	return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
-export function validateHost(host: string): void {
-	if (!host || host.length > 255 || host.startsWith("-") || /[\s\x00-\x1f\x7f]/.test(host)) throw new BridgeError("USAGE", "Provide one trusted SSH host alias, without whitespace or SSH options.");
-}
-
-export function remotePath(value: string): string {
-	const normalized = path.posix.normalize(value);
-	if (!value.startsWith("/") || normalized === "/" || /[\x00-\x1f\x7f]/.test(value) || value.split("/").includes("..")) throw new BridgeError("USAGE", "Remote directory overrides must be absolute POSIX paths, not /, shell expressions or parent traversals.");
-	return normalized;
 }
 
 /** Finite children only; log bytes are private and capped, public failures are fixed messages. */

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { spawn } from "node:child_process";
 import type { Endpoint } from "./config.ts";
+import { validateClientPathConnection, sshPath } from "./client-paths.ts";
 import { BridgeError, PROTOCOL_VERSION } from "./protocol.ts";
 import { JsonLineDecoder, TRANSPORT_SILENCE_TIMEOUT_MS, TransportPingSchema, type WireFrame } from "./wire.ts";
 
 export type ClientConnection =
-	| { kind: "ssh"; host: string; remoteCommand: string; sshExecutable?: string; dedicatedKey?: { identityFile: string; knownHosts: string; port: number } }
+	| { kind: "ssh"; host: string; remoteCommand: string; sshExecutable?: string; dedicatedKey?: { identityFile: string; knownHosts: string; port: number }; readonly candidate?: { readonly id: string; readonly ipv4: string; readonly port: number; readonly knownHostsFile: string; readonly hostKeyAlias: string } }
 	| { kind: "loopback"; endpoint: Endpoint };
 export interface ClientTransport {
 	send(frame: WireFrame): Promise<void>;
@@ -13,12 +14,26 @@ export interface ClientTransport {
 }
 const MAX_BYTES = 64 * 1024 * 1024;
 
-// OpenSSH parses -o values as config lines, including path expansions inside quotes.
-function sshPath(file: string): string {
-	if (!file || /[\x00-\x1f\x7f%]|\$\{/.test(file)) throw new BridgeError("INVALID_SSH", "SSH paths must not contain control characters or expansions");
-	const value = process.platform === "win32" ? file.replaceAll("\\", "/") : file;
-	return '"' + value.replace(/["\\]/g, "\\$&") + '"';
+function candidateSshOptions(connection: Extract<ClientConnection, { kind: "ssh" }>): string[] {
+	const candidate = connection.candidate;
+	if (!candidate) return [];
+	const identityOptions = validateClientPathConnection(connection);
+	const file = process.platform === "win32" ? candidate.knownHostsFile.replaceAll("\\", "/") : candidate.knownHostsFile;
+	return [
+		...identityOptions,
+		"-o", `HostName=${candidate.ipv4}`, "-p", String(candidate.port),
+		"-o", `HostKeyAlias=${candidate.hostKeyAlias}`, "-o", `UserKnownHostsFile=${JSON.stringify(file.replaceAll("%", "%%"))}`,
+		"-o", `GlobalKnownHostsFile=${process.platform === "win32" ? "NUL" : "/dev/null"}`, "-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no",
+		"-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no",
+		"-o", "CanonicalizeHostname=no", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no",
+		"-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ProxyUseFdpass=no",
+		"-o", "ClearAllForwardings=yes", "-o", "ForwardX11=no", "-o", "ForwardX11Trusted=no", "-o", "Tunnel=no",
+		"-o", "PermitLocalCommand=no", "-o", "LocalCommand=none", "-o", "RemoteCommand=none", "-o", "RequestTTY=no", "-o", "AddKeysToAgent=no",
+		"-o", "SessionType=default", "-o", "StdinNull=no", "-o", "ForkAfterAuthentication=no", "-o", "EscapeChar=none", "-o", "ConnectionAttempts=1", "-o", "ConnectTimeout=15",
+	];
 }
+
+const HOST_KEY_FAILURE = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed|No ED25519 host key is known|host key does not match|no matching host key type found/i;
 
 /** A single outbound connection. Reconnection never belongs to this operation stream. */
 export function openClientTransport(connection: ClientConnection, receive: (frame: unknown) => void, disconnected: (error: Error) => void): ClientTransport {
@@ -88,13 +103,25 @@ export function openClientTransport(connection: ClientConnection, receive: (fram
 				"-o", "GlobalKnownHostsFile=none", "-o", "UserKnownHostsFile=" + sshPath(key.knownHosts),
 				"-o", "IdentityFile=" + sshPath(key.identityFile), "-o", "ConnectTimeout=10", "-p", String(key.port));
 		}
-		const child = spawn(connection.sshExecutable ?? "ssh", [...args, connection.host, connection.remoteCommand], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+		const child = spawn(connection.sshExecutable ?? "ssh", [...args, ...candidateSshOptions(connection), connection.host, connection.remoteCommand], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...(connection.candidate ? { env: { ...process.env, LC_ALL: "C", LANG: "C" } } : {}) });
 		const exited = Promise.withResolvers<void>();
 		let stderrBytes = 0;
+		let hostKeyFailure = false;
+		let diagnosticTail = "";
 		const decoder = new JsonLineDecoder(receiveFrame, MAX_BYTES);
 		child.stdout.on("data", (chunk: Buffer) => { try { decoder.push(chunk); } catch (error) { fail(error); } });
-		// Drain without exposing remote banners, usernames, commands or credentials.
-		child.stderr.on("data", (chunk: Buffer) => { stderrBytes = Math.min(MAX_BYTES, stderrBytes + chunk.byteLength); });
+		// Inspect a bounded private tail for candidate trust failure; never publish SSH diagnostics.
+		child.stderr.on("data", (chunk: Buffer) => {
+			stderrBytes = Math.min(MAX_BYTES, stderrBytes + chunk.byteLength);
+			if (connection.candidate && !hostKeyFailure) {
+				for (let offset = 0; offset < chunk.byteLength && !hostKeyFailure; offset += 1024) {
+					diagnosticTail += chunk.toString("utf8", offset, Math.min(chunk.byteLength, offset + 1024));
+					hostKeyFailure = HOST_KEY_FAILURE.test(diagnosticTail);
+					diagnosticTail = diagnosticTail.slice(-256);
+				}
+				if (hostKeyFailure) diagnosticTail = "";
+			}
+		});
 		child.on("error", () => fail(new BridgeError("SSH_UNAVAILABLE", "The SSH relay could not be started")));
 		child.stdin.on("error", () => fail(new BridgeError("CONNECTION_LOST", "The SSH relay input closed")));
 		child.stdout.on("error", () => fail(new BridgeError("CONNECTION_LOST", "The SSH relay output failed")));
@@ -102,6 +129,7 @@ export function openClientTransport(connection: ClientConnection, receive: (fram
 		child.on("close", (code, signal) => {
 			exited.resolve();
 			try { decoder.end(); } catch (error) { fail(error); return; }
+			if (hostKeyFailure) { fail(new BridgeError("HOST_UNPROVEN", "The candidate SSH host key could not be verified; the path is quarantined pending owner review")); return; }
 			fail(new BridgeError("CONNECTION_LOST", `SSH relay closed (exit ${code ?? "none"}, signal ${signal ?? "none"}, stderr ${stderrBytes} bytes); no operations were replayed`));
 		});
 		write = line => {

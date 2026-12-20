@@ -7,15 +7,17 @@ import { z } from "zod";
 import type { InteractionDecision, InteractionRequest, LocalUiState, PanelState, ResolvedView, TransferStatus, UiIntentInput, UiIntentOutcome, UiIntentReceipt } from "./api.ts";
 import { assertSupportedRuntime, authorized, defaultStateDir, readEndpoint, signIdentity, writePrivateJson, type ClientIdentity, type Endpoint } from "./config.ts";
 import { openClientTransport, type ClientConnection, type ClientTransport } from "./client-transport.ts";
+import { ClientPathRouter, type DialRoute } from "./client-path-router.ts";
 import { BridgeError, type ExecuteRequest, type ToolResult } from "./protocol.ts";
 import { ClientIdentitySchema, DeviceDescriptorSchema, ExecuteRequestSchema, IdentifierSchema, ImportedFileSchema, PanelCloseSchema, PanelPublishSchema, PanelStateSchema, ResolvedViewSchema, ServerStateSchema, UiIntentOutcomeSchema as FinishedEventSchema, UiIntentReceiptSchema as ReceiptSchema, UiIntentSchema } from "./schemas.ts";
 import { OmpRuntime } from "./runtime/index.ts";
 import { HumanTransferSource } from "./transfers/source.ts";
 import { chooseUploadFile } from "./transfers/file-picker.ts";
-import { RpcPeer, type RpcContext } from "./wire.ts";
+import { RpcPeer, type RpcContext, type RpcOptions } from "./wire.ts";
 
 const ChallengeSchema = z.object({ nonce: z.string().min(16).max(1024) });
-const RegistrationSchema = z.object({ device: DeviceDescriptorSchema, serverName: z.string().min(1).max(256), serverInstance: IdentifierSchema });
+const RegistrationSchema = z.object({ device: DeviceDescriptorSchema, serverName: z.string().min(1).max(256), serverInstance: IdentifierSchema,
+	pathProof: z.object({ capability: z.literal("path-proof/1"), purpose: z.literal("register"), pathId: z.string(), clientRunId: z.string(), epoch: z.number().int() }).optional() });
 const StateEventSchema = z.object({ sessionId: IdentifierSchema, state: ServerStateSchema });
 const RevokedViewSchema = z.object({ viewId: IdentifierSchema, destinationId: IdentifierSchema, resolveIntentId: IdentifierSchema });
 const ContextCloseSchema = z.object({ contextId: IdentifierSchema });
@@ -41,6 +43,8 @@ export interface ClientServiceOptions {
 	cwd?: string;
 	port?: number;
 	connection: ClientConnection;
+	/** Local owner enrollment directory; never accepted in a remote request. */
+	pathPluginData?: string;
 	/** Only the owned managed lifecycle may provide authenticated idle shutdown. */
 	lifecycle?: { instance: string; packageDigest: string; onShutdown: () => void };
 	/** Local native boundary; never accepted from HTTP or remote execution parameters. */
@@ -141,6 +145,10 @@ export async function startClientService(options: ClientServiceOptions): Promise
 	let transport: ClientTransport | undefined;
 	let reconnect: NodeJS.Timeout | undefined;
 	let handshake: NodeJS.Timeout | undefined;
+	const paths = options.pathPluginData && options.connection.kind === "ssh"
+		? new ClientPathRouter(options.pathPluginData, stateDir, options.connection, identity) : undefined;
+	let activeRoute: DialRoute | undefined;
+	let retireActive: ((error: Error) => void) | undefined;
 
 	function maintenanceBusy(ownRequests = 0): boolean {
 		return tasks.size > ownRequests || ownedContexts.size > 0 || resettingContexts !== undefined
@@ -180,6 +188,23 @@ export async function startClientService(options: ClientServiceOptions): Promise
 	function requestPeer(): RpcPeer {
 		if (closed || !connected || !peer) throw new BridgeError("CLIENT_OFFLINE", "The client is offline; this operation was not queued or replayed");
 		return peer;
+	}
+	async function admitBusiness(owner: RpcPeer): Promise<void> {
+		if (owner !== peer || !connected || closed) throw new BridgeError("NOT_DISPATCHED", "The original connection is unavailable; this request was not sent.");
+		if (activeRoute?.candidate) {
+			try { await paths!.check(activeRoute); }
+			catch (error) {
+				if (owner === peer) retireActive?.(error instanceof Error ? error : new Error("Candidate approval unavailable"));
+				throw new BridgeError("NOT_DISPATCHED", "Candidate approval changed; this request was not sent.");
+			}
+		}
+		if (owner !== peer || !connected || closed) throw new BridgeError("NOT_DISPATCHED", "Connection changed during admission; this request was not sent.");
+	}
+	async function businessRequest(owner: RpcPeer, method: string, body: unknown, options: RpcOptions): Promise<unknown> {
+		// Admission precedes allocating the RpcPeer request and its `sent` state.
+		if (activeRoute?.candidate) await admitBusiness(owner);
+		if (owner !== peer || !connected || closed) throw new BridgeError("NOT_DISPATCHED", "Original connection retired before dispatch.");
+		return owner.request(method, body, options);
 	}
 	function denyInteractions(): void {
 		for (const interaction of [...interactions.values()]) interaction.finish(null);
@@ -221,7 +246,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		if (job.cancelling) return await job.cancelling;
 		if (!job.status) return;
 		if (!connected || peer !== job.peer) throw new BridgeError("OUTCOME_UNKNOWN", "The original upload channel is unavailable; remote cancellation cannot be confirmed");
-		job.cancelling = job.peer.request("upload.cancel", { id: job.status.id }, { timeoutMs: REQUEST_TIMEOUT }).then(value => { OkSchema.parse(value); });
+		job.cancelling = businessRequest(job.peer, "upload.cancel", { id: job.status.id }, { timeoutMs: REQUEST_TIMEOUT }).then(value => { OkSchema.parse(value); });
 		await job.cancelling;
 	}
 	async function upload(job: TransferJob, ready: TransferStart): Promise<void> {
@@ -230,7 +255,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			guardDestination(job);
 			// Keep the begin receipt observable even if the user cancels while it is
 			// in flight, so the newly allocated remote partial can be cancelled by ID.
-			const began = UploadBeginSchema.parse(await job.peer.request("upload.begin", { viewId: job.view.viewId, sessionId: job.view.sessionId, draftToken: job.view.draftToken, files: files.map(file => ({ name: file.name, size: file.size })) }, { timeoutMs: REQUEST_TIMEOUT }));
+			const began = UploadBeginSchema.parse(await businessRequest(job.peer, "upload.begin", { viewId: job.view.viewId, sessionId: job.view.sessionId, draftToken: job.view.draftToken, files: files.map(file => ({ name: file.name, size: file.size })) }, { timeoutMs: REQUEST_TIMEOUT }));
 			job.status = { id: began.id, source: identity.device, viewId: job.view.viewId, phase: "uploading", bytesSent: 0, totalBytes: files.reduce((total, file) => total + file.size, 0), names: files.map(file => file.name) };
 			transfers.set(began.id, job);
 			// Receipt freshness is checked at admission; a same-draft refresh must not invalidate an admitted upload.
@@ -254,7 +279,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 						if (bytesRead === 0) throw new BridgeError("CAPTURE_CHANGED", "Captured file was truncated during upload");
 						const bytes = buffer.subarray(0, bytesRead);
 						hash.update(bytes);
-						const progress = UploadProgressSchema.parse(await job.peer.request("upload.chunk", { id: began.id, index, offset, data: bytes.toString("base64") }, { signal: job.controller.signal, timeoutMs: REQUEST_TIMEOUT }));
+						const progress = UploadProgressSchema.parse(await businessRequest(job.peer, "upload.chunk", { id: began.id, index, offset, data: bytes.toString("base64") }, { signal: job.controller.signal, timeoutMs: REQUEST_TIMEOUT }));
 						offset += bytesRead; sent += bytesRead;
 						if (progress.bytesSent !== sent) throw new BridgeError("UPLOAD_MISMATCH", "Broker acknowledged an unexpected upload byte count");
 						update(job, { bytesSent: sent });
@@ -265,7 +290,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 				} finally { await input.close(); }
 			}
 			guardDestination(job);
-			const finished = UploadFinishSchema.parse(await job.peer.request("upload.finish", { id: began.id, sha256 }, { signal: job.controller.signal, timeoutMs: REQUEST_TIMEOUT }));
+			const finished = UploadFinishSchema.parse(await businessRequest(job.peer, "upload.finish", { id: began.id, sha256 }, { signal: job.controller.signal, timeoutMs: REQUEST_TIMEOUT }));
 			if (finished.files.length !== files.length || finished.files.some((file, index) => file.size !== files[index]!.size || file.name !== files[index]!.name || file.sha256 !== sha256[index])) throw new BridgeError("UPLOAD_MISMATCH", "Broker verification did not match the captured files");
 			guardDestination(job);
 			await requestIntent(job.peer, { kind: "attach", viewId: job.view.viewId, sessionId: job.view.sessionId, draftToken: job.view.draftToken, transferId: began.id }, job.controller.signal, job);
@@ -344,7 +369,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		try {
 			// Attachment admission can precede its reply. Aborting this wait would
 			// discard the only correlation for a native handoff that already occurred.
-			const receipt = ReceiptSchema.parse(await owner.request("ui.intent", input, { signal: job ? undefined : signal, timeoutMs: REQUEST_TIMEOUT }));
+			const receipt = ReceiptSchema.parse(await businessRequest(owner, "ui.intent", input, { signal: job ? undefined : signal, timeoutMs: REQUEST_TIMEOUT }));
 			if (owner !== requestPeer()) throw new BridgeError("CLIENT_OFFLINE", "The intent's original connection was lost");
 			if (admittedIntents.has(receipt.id) || outcomes.has(receipt.id)) throw new BridgeError("INVALID_RECEIPT", "The broker reused an existing intent receipt");
 			admittedIntents.set(receipt.id, { viewId: input.viewId, kind: input.kind, expiresAt: receipt.expiresAt });
@@ -427,7 +452,12 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		const deliver = (result: ToolResult) => {
 			// A newly emitted completion may use a reauthenticated channel, but its
 			// invocation owner never changes. Offline notifications are not queued.
-			if (generation === brokerGeneration && peer && connected && !closed) peer.notify("tool.background", { requestId: request.target.requestId, result });
+			if (generation !== brokerGeneration || !peer || !connected || closed) return;
+			const destination = peer;
+			if (!activeRoute?.candidate) destination.notify("tool.background", { requestId: request.target.requestId, result });
+			else void admitBusiness(destination).then(() => {
+				if (generation === brokerGeneration && destination === peer && connected && !closed) destination.notify("tool.background", { requestId: request.target.requestId, result });
+			}, () => {}); // Revoked/offline notifications are never replayed.
 		};
 		delivery.flush = () => { for (const result of background) deliver(result); background.length = 0; };
 		return await runtime.execute(request, { signal: context.signal, onUpdate: result => context.update(result), onBackgroundResult: result => {
@@ -436,11 +466,22 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		} });
 	}
 
-	function connect(): void {
+	async function dial(): Promise<void> {
+		if (closed) return;
+		let route: DialRoute | number;
+		try { route = paths ? await paths.next() : { connection: options.connection }; }
+		catch { if (!closed) reconnect = setTimeout(() => void dial(), 5_000); return; }
+		if (closed) return;
+		if (typeof route === "number") { reconnect = setTimeout(() => void dial(), route); return; }
+		connect(route);
+	}
+
+	function connect(route: DialRoute): void {
 		if (closed) return;
 		let channel: ClientTransport | undefined;
 		let authenticating = false;
 		let failed = false;
+		let disposalAdmitted = false;
 		const deliveries = new Map<string, ResultDelivery>();
 		const owner: RpcPeer = new RpcPeer(async frame => {
 			if (!channel) throw new BridgeError("CLIENT_OFFLINE", "Outbound client transport is unavailable");
@@ -449,14 +490,30 @@ export async function startClientService(options: ClientServiceOptions): Promise
 				const delivery = deliveries.get(frame.id);
 				if (delivery) { deliveries.delete(frame.id); delivery.sent = true; delivery.flush?.(); }
 			}
-		}, (method, body, context) => track(execute(owner, method, body, context)), (name, body) => {
+		}, async (method, body, context) => {
+			// The broker can send pending disposals *before* returning register. Never give
+			// an unproved candidate this exception, even if it knows an old context ID.
+			if (method === "context.close" && (!disposalAdmitted || failed || peer !== owner)) throw new BridgeError("NOT_REGISTERED", "Context disposal requires the authenticated registration channel.");
+			if (route.candidate) {
+				if (!disposalAdmitted || failed || peer !== owner) throw new BridgeError("NOT_REGISTERED", "Candidate has not proved the original broker.");
+				try { await paths!.check(route); } catch (e) { disconnect(e instanceof Error ? e : new Error("Path approval unavailable")); throw e; }
+				if (failed || closed || peer !== owner) throw new BridgeError("NOT_REGISTERED", "Candidate connection is no longer current.");
+			}
+			return track(execute(owner, method, body, context));
+		}, (name, body) => {
 			if (name !== "challenge") { onEvent(owner, name, body); return; }
-			if (authenticating || connected) throw new BridgeError("INVALID_CHALLENGE", "Unexpected repeated registration challenge");
+			if (authenticating || connected || failed || peer !== owner) throw new BridgeError("INVALID_CHALLENGE", "Unexpected repeated registration challenge");
 			authenticating = true;
 			const { nonce } = ChallengeSchema.parse(body);
-			track(owner.request("register", { device: identity.device, publicKey: identity.publicKey, signature: signIdentity(nonce, identity) }, { timeoutMs: REQUEST_TIMEOUT }).then(async value => {
-				const registration = RegistrationSchema.parse(value);
+			track((async () => {
+				const proof = paths ? await paths.authenticate(route, owner, body, serverInstance) : undefined;
+				if (closed || failed || peer !== owner) return;
+				if (route.candidate && (!proof || (serverInstance !== undefined && proof.serverInstance !== serverInstance))) throw new BridgeError("HOST_UNPROVEN", "Unauthenticated or wrong-generation candidate cannot register.");
+				disposalAdmitted = true;
+				const raw = await owner.request("register", { device: identity.device, publicKey: identity.publicKey, signature: signIdentity(nonce, identity), ...(proof ? { pathProof: proof.registrationProof } : {}) }, { timeoutMs: REQUEST_TIMEOUT });
+				const registration = RegistrationSchema.parse(raw);
 				if (registration.device.id !== identity.device.id) throw new BridgeError("INVALID_IDENTITY", "Broker registered a different client identity");
+				if (proof && (registration.serverInstance !== proof.serverInstance || registration.pathProof?.pathId !== proof.pathId || registration.pathProof.clientRunId !== proof.clientRunId || registration.pathProof.epoch !== proof.epoch)) throw new BridgeError("HOST_UNPROVEN", "Broker did not confirm this registration's path proof.");
 				if (closed || peer !== owner || failed) return;
 				clearTimeout(handshake);
 				if (serverInstance !== undefined && registration.serverInstance !== serverInstance) {
@@ -478,15 +535,18 @@ export async function startClientService(options: ClientServiceOptions): Promise
 				if (closed || peer !== owner || failed) return;
 				serverInstance = registration.serverInstance;
 				connected = true; serverName = registration.serverName;
+				activeRoute = route;
+				paths?.registered(route, proof?.rttMs, registration.serverInstance, disconnect);
 				for (const waiter of [...connectionWaiters]) waiter.resolve();
-			}).catch(disconnect));
+			})().catch(disconnect));
 		});
 		function disconnect(error: Error): void {
 			if (failed) return;
-			failed = true; owner.close(error);
-			if (channel) track(channel.close()).catch(() => {});
-			if (peer !== owner) return;
-			clearTimeout(handshake); connected = false; peer = undefined; transport = undefined;
+			failed = true; disposalAdmitted = false; owner.close(error);
+			const retiring = channel?.close();
+			if (peer !== owner) { if (retiring) void retiring.catch(() => {}); return; }
+			clearTimeout(handshake); connected = false; peer = undefined; transport = undefined; activeRoute = undefined;
+			paths?.failed(route, error);
 			for (const [id, intent] of admittedIntents) applyFinish({ id, viewId: intent.viewId, kind: intent.kind, error: "Connection lost; the intent outcome is unknown. Nothing was replayed." });
 			views.clear(); resolveIntents.clear(); resolving.clear(); earlyViews.clear(); earlyFinishes.clear(); revokedResolves.clear(); denyInteractions();
 			for (const [key, panel] of panels) { panels.set(key, { ...panel, phase: "closed" }); panelClosures.set(key, Date.now() + 60000); }
@@ -497,11 +557,15 @@ export async function startClientService(options: ClientServiceOptions): Promise
 				if (job.intentId) attachIntents.delete(job.intentId);
 				update(job, { phase: "failed", error: "Connection lost; upload or native attachment outcome may be unknown. Nothing was replayed." });
 			}
-			if (!closed) reconnect = setTimeout(connect, 1000);
+			// Break before make. No parallel registered path and no queue of operations to replay.
+			track(Promise.allSettled([retiring, paths?.stopObserving()]).then(() => {
+				if (!closed) reconnect = setTimeout(() => void dial(), 1000);
+			}));
 		}
 		peer = owner;
+		retireActive = disconnect;
 		try {
-			channel = openClientTransport(options.connection, value => {
+			channel = openClientTransport(route.connection, value => {
 				try {
 					const frame = IncomingCallSchema.safeParse(value);
 					if (frame.success && frame.data.method === "execute" && typeof frame.data.body === "object" && frame.data.body !== null) {
@@ -528,6 +592,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 				const snapshot: LocalUiState = { device: identity.device, connected, serverName, ...(connected && serverInstance ? { serverInstance } : {}), views: Object.fromEntries(views), transfers: [...transfers.values()].flatMap(job => job.status ? [job.status] : []), interactions: [...interactions.values()].map(item => item.request), panels: [...panels.values()], outcomes: [...outcomes.values()] };
 				return Response.json(snapshot);
 			}
+			if (request.method === "GET" && route === "/v1/paths") return Response.json(paths?.status(activeRoute) ?? { enabled: false });
 			if (request.method === "GET" && route === "/v1/lifecycle" && options.lifecycle) {
 				return Response.json({ schema: 1, kind: "client-lifecycle", pid: process.pid, instance: options.lifecycle.instance, packageDigest: options.lifecycle.packageDigest, deviceId: identity.device.id, busy: maintenanceBusy(), draining });
 			}
@@ -553,7 +618,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 				expireUiReceipts();
 				const input = PanelPublishSchema.parse(body);
 				const owner = requestPeer();
-				const panel = PanelStateSchema.parse(await owner.request(route === "/v1/panels/open" ? "panel.open" : "panel.publish", input, { signal: request.signal, timeoutMs: REQUEST_TIMEOUT }));
+				const panel = PanelStateSchema.parse(await businessRequest(owner, route === "/v1/panels/open" ? "panel.open" : "panel.publish", input, { signal: request.signal, timeoutMs: REQUEST_TIMEOUT }));
 				if (owner !== requestPeer()) throw new BridgeError("CLIENT_OFFLINE", "The panel's original connection was lost");
 				const key = JSON.stringify([panel.owner, panel.panelId]);
 				// A host read/close may beat the paired publish receipt. Never regress its event.
@@ -563,7 +628,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			if (route === "/v1/panels/close") {
 				const input = PanelCloseSchema.parse(body);
 				const owner = requestPeer();
-				OkSchema.parse(await owner.request("panel.close", input, { signal: request.signal, timeoutMs: REQUEST_TIMEOUT }));
+				OkSchema.parse(await businessRequest(owner, "panel.close", input, { signal: request.signal, timeoutMs: REQUEST_TIMEOUT }));
 				const key = JSON.stringify([input.owner, input.panelId]); const panel = panels.get(key);
 				if (panel) { panels.set(key, { ...panel, phase: "closed" }); panelClosures.set(key, Date.now() + 60000); }
 				return Response.json({ ok: true });
@@ -668,7 +733,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			for (const waiter of [...connectionWaiters]) waiter.reject(new BridgeError("CLIENT_CLOSED", "The client service closed before a connection became ready"));
 			for (const job of capturesInUse.values()) job.controller.abort(new BridgeError("CLIENT_CLOSED", "The client service closed"));
 			peer?.close();
-			const results = await Promise.allSettled([server.stop(!draining), transport?.close(), runtime.close(), ...tasks]);
+			const results = await Promise.allSettled([server.stop(!draining), transport?.close(), paths?.stopObserving(), runtime.close(), ...tasks]);
 			await source.close();
 			// Another service may have replaced this file. Never remove its control metadata.
 			try { if ((await readEndpoint(controlFile)).token === token) await rm(controlFile, { force: true }); } catch (error) { if (!(error instanceof BridgeError && error.code === "BRIDGE_UNAVAILABLE")) throw error; }
@@ -676,7 +741,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			if (rejected?.status === "rejected") throw rejected.reason;
 		})();
 	}
-	try { await writePrivateJson(controlFile, endpoint); connect(); }
+	try { await writePrivateJson(controlFile, endpoint); await dial(); }
 	catch (error) { await close(); throw error; }
 	return { endpoint, waitForConnection, close };
 }

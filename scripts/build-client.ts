@@ -93,6 +93,7 @@ async function compilerRuntime(directory: string, target: PortableTarget): Promi
 // The entire application inventory, including the separately spawned SDK worker.
 // Never walk a home directory, previous distribution, or even the whole source tree.
 const sources = new Set([
+	"src/client-path-router.ts", "src/client-paths.ts", "src/path-proof.ts", "src/route-grant.ts", "src/path-input.ts",
 	"src/api.ts", "src/client.ts", "src/client-transport.ts", "src/config.ts",
 	"src/json.ts", "src/protocol.ts", "src/schemas.ts", "src/setup-state.ts",
 	"src/standalone.ts", "src/standalone-profile.ts", "src/wire.ts", "src/runtime/environment.ts",

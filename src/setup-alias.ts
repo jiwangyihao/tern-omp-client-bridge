@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
+import { ClientResumePlanSchema, type ClientResumePlan, remotePath, approvedBrokerRoot } from "./route-grant.ts";
 import path from "node:path";
 import { z } from "zod";
-import { ClientResumePlanSchema, saveClientResumePlan, type ClientResumePlan } from "./client-resume.ts";
+import { saveClientResumePlan } from "./client-resume.ts";
 import { readEndpoint } from "./config.ts";
 import { BridgeError } from "./protocol.ts";
 import { serviceHealth, type ServiceHealth } from "./setup-managed.ts";
-import { remotePath, setupCommand, sshCommand } from "./setup-remote.ts";
+import { setupCommand, sshCommand } from "./setup-remote.ts";
 import { processExists, readOptionalJson } from "./setup-state.ts";
 
 const BrokerIdentitySchema = z.object({ instance: z.string().uuid(), credentialDigest: z.string().regex(/^[a-f0-9]{64}$/), deviceId: z.string(), registered: z.literal(true) });
@@ -42,42 +43,6 @@ export async function probeSshBroker(host: string, root: string, deviceId: strin
 	const record = z.object({ kind: z.literal("server"), packageRoot: z.string(), runtime: z.string() }).parse(JSON.parse(raw));
 	const script = `(${readBrokerIdentity.toString()})(${JSON.stringify(root)},${JSON.stringify(deviceId)},${JSON.stringify(remotePath(record.packageRoot))}).then(value => console.log(JSON.stringify(value)));`;
 	return BrokerIdentitySchema.parse(JSON.parse(await query([remotePath(record.runtime), "-e", script])));
-}
-
-/** Lex literal POSIX argv only; substitutions, expansion and shell operators are never evaluated. */
-export function approvedBrokerRoot(remoteCommand: string): string {
-	const invalid = () => new BridgeError("SERVICE_HOST_UNPROVEN", "The saved relay is not a literal managed broker route. Review the original setup before using an alias.");
-	if (/[\x00-\x1f\x7f]/.test(remoteCommand)) throw invalid();
-	const args: string[] = [];
-	let token = "";
-	let started = false;
-	let quote: "'" | '"' | undefined;
-	for (let i = 0; i < remoteCommand.length; i++) {
-		const char = remoteCommand[i]!;
-		if (quote === "'") {
-			if (char === "'") quote = undefined; else token += char;
-		} else if (quote === '"') {
-			if (char === '"') quote = undefined;
-			else if (char === "\\") {
-				const next = remoteCommand[++i];
-				if (next === undefined || !['"', "\\", "$", "`"].includes(next)) throw invalid();
-				token += next;
-			} else if (char === "$" || char === "`") throw invalid();
-			else token += char;
-		} else if (char === " ") {
-			if (started) { args.push(token); token = ""; started = false; }
-		} else if (char === "'" || char === '"') { quote = char; started = true; }
-		else if (char === "\\") {
-			const next = remoteCommand[++i];
-			if (next === undefined) throw invalid();
-			token += next; started = true;
-		} else if (/^[A-Za-z0-9_./:@%+=,-]$/.test(char)) { token += char; started = true; }
-		else throw invalid();
-	}
-	if (quote) throw invalid();
-	if (started) args.push(token);
-	if (args.length !== 5 || args[2] !== "relay" || args[3] !== "--state-dir" || !args[0]!.startsWith("/") || !args[1]!.startsWith("/") || path.posix.basename(args[1]!) !== "cli.ts") throw invalid();
-	return remotePath(args[4]!);
 }
 
 export function proveSameBroker(health: ServiceHealth, candidate: BrokerIdentity, original?: BrokerIdentity): void {

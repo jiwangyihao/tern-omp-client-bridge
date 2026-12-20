@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
+import { remotePath, validateHost } from "../../src/route-grant.ts";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { loadClientIdentity, signIdentity, verifyIdentity, writePrivateJson } from "../../src/config.ts";
 import { setupIdentity } from "../../src/setup-managed.ts";
-import { remotePath, setupCommand, shellArgument, sshCommand, validateHost } from "../../src/setup-remote.ts";
+import { setupCommand, shellArgument, sshCommand } from "../../src/setup-remote.ts";
 import { acquireSetupLock, mergeControlFile, readOptionalJson, SetupProgressSchema, writeSetupProgress } from "../../src/setup-state.ts";
 
 const roots: string[] = [];

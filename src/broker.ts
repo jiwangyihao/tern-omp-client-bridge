@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { loadBrokerProofKey, type BrokerProofKey } from "./broker-proof-key.ts";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -17,8 +18,9 @@ import { RpcPeer, TRANSPORT_PROBE_INTERVAL_MS, TRANSPORT_PROBE_TIMEOUT_MS, Trans
 import { handleAdminBinding, type LiveRegistration } from "./admin-bindings.ts";
 import type { AdminReply, AdminRequest } from "./admin-protocol.ts";
 import { prepareAdminStateDirectory, startAdminSocket } from "./admin-socket.ts";
+import { BrokerPathProof } from "./path-proof.ts";
 
-const RegistrationSchema = z.object({ device: DeviceDescriptorSchema, publicKey: z.string().max(4096), signature: z.string().max(1024) });
+const RegistrationSchema = z.object({ device: DeviceDescriptorSchema, publicKey: z.string().max(4096), signature: z.string().max(1024), pathProof: z.string().max(128).optional() });
 const ClaimSchema = z.object({ id: IdentifierSchema, sessionId: IdentifierSchema, draftToken: IdentifierSchema, destinationId: IdentifierSchema });
 const FinishSchema = z.object({ id: IdentifierSchema, error: z.string().max(16384).optional() });
 const ContextSchema = z.object({ sessionId: IdentifierSchema, contextId: IdentifierSchema });
@@ -31,7 +33,7 @@ const LockSchema = z.object({ pid: z.number().int().positive(), instance: z.stri
 const NativeErrorSchema = z.object({ code: z.string() });
 const DraftUpdateSchema = z.object({ kind: z.literal("update"), draftToken: IdentifierSchema }).strict();
 interface Drain { promise: Promise<void>; resolve(): void; reject(reason: unknown): void }
-interface ClientData { role: "client"; nonce: string; peer?: RpcPeer; device?: DeviceDescriptor; ready: boolean; timer?: NodeJS.Timeout; probe?: string; drain?: Drain }
+interface ClientData { role: "client"; nonce: string; peer?: RpcPeer; device?: DeviceDescriptor; ready: boolean; timer?: NodeJS.Timeout; probe?: string; drain?: Drain; pathProof?: BrokerPathProof; proofSelected?: boolean }
 interface WatchData { role: "watch"; sessionId: string; registration?: LiveRegistration; drain?: Drain }
 interface DraftData { role: "draft"; id: string; sessionId: string; draftToken: string; registration: LiveRegistration; drain?: Drain }
 type SocketData = ClientData | WatchData | DraftData;
@@ -68,6 +70,7 @@ class Broker {
 	readonly #expiry: NodeJS.Timeout;
 	#server?: Server<SocketData>;
 	#admin?: Awaited<ReturnType<typeof startAdminSocket>>;
+	#proofKey?: BrokerProofKey;
 	#closed = false;
 	#close?: Promise<void>;
 	#ownsLock = false;
@@ -91,6 +94,7 @@ class Broker {
 		}
 		this.#ownsLock = true;
 		await protectPrivatePath(path.join(this.stateDir, "server.lock"));
+		this.#proofKey = await loadBrokerProofKey(this.stateDir);
 		this.#server = Bun.serve<SocketData>({
 			hostname: "127.0.0.1", port, idleTimeout: 0, maxRequestBodySize: 64 * 1024 * 1024,
 			fetch: (request, server) => this.#http(request, server),
@@ -135,6 +139,7 @@ class Broker {
 		const data = socket.data;
 		if (data.role === "watch") { this.#watchState(socket, data.sessionId); return; }
 		if (data.role === "draft") { this.#drafts.set(data.id, socket); this.#draftDestination(socket); return; }
+		if (this.#proofKey) data.pathProof = new BrokerPathProof(this.#proofKey, data.nonce, this.#instance, this.stateDir);
 		data.peer = new RpcPeer(frame => this.#send(socket, frame), (method, body, context) => this.#clientRequest(socket, method, body, context), (name, body) => {
 			if (name === "transport.pong") {
 				const { nonce } = TransportHeartbeatSchema.parse(body);
@@ -152,12 +157,12 @@ class Broker {
 			}
 		});
 		data.timer = setTimeout(() => { this.#disconnected(socket); socket.terminate(); }, 15000);
-		data.peer.notify("challenge", { nonce: data.nonce });
+		data.peer.notify("challenge", data.pathProof?.challenge() ?? { nonce: data.nonce, serverInstance: this.#instance });
 	}
 
 	#probe(socket: Socket): void {
 		const data = socket.data;
-		if (data.role !== "client" || !this.#sockets.has(socket)) return;
+		if (data.role !== "client" || !data.ready || !this.#sockets.has(socket)) return;
 		data.probe = crypto.randomUUID();
 		// Only the real Client answers this nonce. WebSocket pongs from a surviving
 		// relay, unrelated traffic and duplicate registrations never extend the lease.
@@ -280,19 +285,45 @@ class Broker {
 	async #clientRequest(socket: Socket, method: string, body: unknown, context: RpcContext): Promise<unknown> {
 		if (this.#closed || socket.data.role !== "client") throw new BridgeError("BRIDGE_CLOSED", "The client channel is closed");
 		const data = socket.data;
+		if (method.startsWith("path.")) {
+			if (data.device) throw new BridgeError("ALREADY_REGISTERED", "A registered channel cannot negotiate another path proof");
+			// Selecting even an invalid/unsupported proof forbids v3 fallback on this
+			// socket. A shadow probe never enters the device registry or lease loop.
+			data.proofSelected = true;
+			if (!data.pathProof) throw new BridgeError("PATH_PROOF_UNAVAILABLE", "This broker has no explicitly provisioned path proof key");
+			if (method === "path.prove") return data.pathProof.begin(body);
+			if (method === "path.confirm") return data.pathProof.confirm(body);
+			if (method === "path.ready") return data.pathProof.ready(body);
+			if (method === "path.sample") return data.pathProof.sample(body);
+			throw new BridgeError("UNSUPPORTED_METHOD", "Unrecognized path proof request");
+		}
 		if (method === "register") {
 			if (data.device) throw new BridgeError("ALREADY_REGISTERED", "A channel can register only once");
+			if (typeof body === "object" && body !== null && Object.hasOwn(body, "pathProof")) data.proofSelected = true;
 			const input = RegistrationSchema.parse(body);
 			if (!verifyIdentity(data.nonce, input.device, input.publicKey, input.signature)) throw new BridgeError("INVALID_IDENTITY", "The client did not prove ownership of its identity key");
+			let pathProof: ReturnType<BrokerPathProof["consume"]> | undefined;
+			if (data.proofSelected) {
+				if (!data.pathProof) throw new BridgeError("PATH_PROOF_REQUIRED", "A path proof cannot be transferred to another socket");
+				pathProof = data.pathProof.consume(input.device, input.pathProof);
+			}
 			if (this.#clients.has(input.device.id)) throw new BridgeError("DUPLICATE_CLIENT", "Another connection already owns this client identity");
 			data.device = input.device; this.#clients.set(input.device.id, socket);
-			const pending = this.#disposals.get(input.device.id);
-			if (pending) for (const contextId of pending) { await data.peer!.request("context.close", { contextId }, { signal: context.signal, timeoutMs: 15000 }); pending.delete(contextId); }
-			context.signal.throwIfAborted();
+			try {
+				const pending = this.#disposals.get(input.device.id);
+				if (pending) for (const contextId of pending) { await data.peer!.request("context.close", { contextId }, { signal: context.signal, timeoutMs: 15000 }); pending.delete(contextId); }
+				context.signal.throwIfAborted();
+				if (this.#closed) throw new BridgeError("BRIDGE_CLOSED", "The broker stopped while client disposal was pending");
+			} catch (error) {
+				// Admission failed before ready. Release only this reservation; a
+				// late close/result from it must not affect a fresh authenticated peer.
+				if (this.#clients.get(input.device.id) === socket) this.#clients.delete(input.device.id);
+				throw error;
+			}
 			data.ready = true; clearTimeout(data.timer);
 			data.timer = setTimeout(() => this.#probe(socket), TRANSPORT_PROBE_INTERVAL_MS);
 			this.#bindings.connect(input.device); this.#broadcast();
-			return { device: input.device, serverName: os.hostname(), serverInstance: this.#instance };
+			return { device: input.device, serverName: os.hostname(), serverInstance: this.#instance, ...(pathProof ? { pathProof } : {}) };
 		}
 		if (!data.ready || !data.device) throw new BridgeError("AUTHENTICATION_REQUIRED", "Register a signed client identity first");
 		const clientId = data.device.id;

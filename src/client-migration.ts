@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { ClientResumePlanSchema, type ClientResumePlan } from "./route-grant.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readlink, realpath } from "node:fs/promises";
@@ -6,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { ClientResumePlanSchema, validateClientResumeLaunch, type ClientResumePlan } from "./client-resume.ts";
+import { validateClientResumeLaunch } from "./client-resume.ts";
 import { loadClientIdentity } from "./config.ts";
 import { BridgeError } from "./protocol.ts";
 import { inspectSetupPackage } from "./setup-payload.ts";

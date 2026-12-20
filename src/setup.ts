@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { remotePath, validateHost } from "./route-grant.ts";
 import path from "node:path";
 import { z } from "zod";
 import { installOmp, installTern } from "../scripts/install.ts";
@@ -6,7 +7,7 @@ import { defaultStateDir, readEndpoint } from "./config.ts";
 import { BridgeError } from "./protocol.ts";
 import { ServerStateSchema } from "./schemas.ts";
 import { ensureManagedService, ManagedResultSchema, serviceHealth } from "./setup-managed.ts";
-import { detectRemote, packageArchive, remotePath, setupCommand, shellArgument, sshCommand, stageRemote, validateHost } from "./setup-remote.ts";
+import { detectRemote, packageArchive, setupCommand, shellArgument, sshCommand, stageRemote } from "./setup-remote.ts";
 import { acquireSetupLock, mergeControlFile, privateDirectory, readOptionalJson, writeSetupProgress } from "./setup-state.ts";
 import { setupReadiness, ternReloadReadiness, type PluginReloadStatus } from "./setup-readiness.ts";
 import { resolveTernExecutable } from "./tern-executable.ts";

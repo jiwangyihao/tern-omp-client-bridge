@@ -6,7 +6,11 @@ import { parseArgs } from "node:util";
 import metadata from "../package.json";
 import type { InteractionRequest } from "./api.ts";
 import { startClientService, type ClientService } from "./client.ts";
-import { assertSupportedRuntime } from "./config.ts";
+import { privateDirectory, readOptionalJson } from "./setup-state.ts";
+import { approveClientPaths, disableClientPaths, normalizePathInput, setClientPathsPaused } from "./client-paths.ts";
+import { readPathInput } from "./path-input.ts";
+import { remotePath } from "./route-grant.ts";
+import { assertSupportedRuntime, writePrivateJson } from "./config.ts";
 import { BridgeError, PROTOCOL_VERSION } from "./protocol.ts";
 import { localPath, openDevice, verifyHost, type StandaloneDevice } from "./standalone-profile.ts";
 
@@ -14,6 +18,8 @@ const version = `bridge-client ${metadata.version} (protocol ${PROTOCOL_VERSION}
 const help = `${version}
 Usage: bridge-client PUBLIC [--state-dir DIR] [--name NAME]
        bridge-client CONNECT --host [USER@]HOST --known-hosts FILE [--port PORT] [--state-dir DIR]
+       bridge-client paths-approve --host [USER@]HOST --known-hosts FILE [--port PORT] [--state-dir DIR] --relay-root PATH --file FILE
+       bridge-client paths-pause | paths-resume | paths-revoke [--state-dir DIR]
        bridge-client --version | --help
 
 PUBLIC   Generate or verify a local device and print only its dedicated SSH public key.
@@ -59,12 +65,12 @@ async function connect(stateDir: string, device: StandaloneDevice, host: string,
 	let client: ClientService | undefined;
 	try {
 		console.error(`Connecting ${device.identity.device.id} to ${host}:${port}. Ctrl-C to stop. No automatic binding.`);
-		client = await startClientService({ stateDir, identity: device.identity, serverName: host, onInteraction,
+		client = await startClientService({ stateDir, identity: device.identity, serverName: host, onInteraction, pathPluginData: path.join(stateDir, "paths"),
 			// An unrestricted SSH login must not start a shell or select a different relay.
 			connection: { kind: "ssh", host, remoteCommand: "false", dedicatedKey: { identityFile: device.identityFile, knownHosts, port } } });
 		await client.waitForConnection(AbortSignal.any([stop.signal, AbortSignal.timeout(30000)]));
 		if (!stop.signal.aborted) {
-			console.error("Signed registration complete. Reconnects use the same target. Ctrl-C to stop.");
+			console.error("Signed registration complete. Reconnects use only authorized paths. Ctrl-C to stop.");
 			const stopped = Promise.withResolvers<void>();
 			stop.signal.addEventListener("abort", () => stopped.resolve(), { once: true });
 			await stopped.promise;
@@ -84,11 +90,19 @@ async function connect(stateDir: string, device: StandaloneDevice, host: string,
 async function main([command, ...args]: string[]) {
 	if (!args.length && (!command || command === "--help" || command === "-h")) { console.log(help); return; }
 	if (!args.length && command === "--version") { console.log(version); return; }
-	if (command !== "PUBLIC" && command !== "CONNECT") throw new BridgeError("USAGE", "Expected PUBLIC or CONNECT. See --help.");
+	const approve = command === "paths-approve";
+	const control = command === "paths-pause" || command === "paths-resume" || command === "paths-revoke";
+	if (!approve && !control && command !== "PUBLIC" && command !== "CONNECT") throw new BridgeError("USAGE", "Expected PUBLIC or CONNECT. See --help.");
 	assertSupportedRuntime();
 	const initialize = command === "PUBLIC";
-	const flags = options(args, initialize ? ["state-dir", "name"] : ["state-dir", "host", "known-hosts", "port"]);
+	const flags = options(args, control ? ["state-dir"] : initialize ? ["state-dir", "name"] : ["state-dir", "host", "known-hosts", "port", ...(approve ? ["file", "relay-root"] : [])]);
 	const stateDir = localPath(flags["state-dir"] ?? path.join(homedir(), ".tern-bridge-client"));
+	const data = path.join(stateDir, "paths");
+	if (control) {
+		if (command === "paths-revoke") await disableClientPaths(data);
+		else await setClientPathsPaused(data, command === "paths-pause");
+		return;
+	}
 	if (initialize) {
 		const device = await openDevice(stateDir, true, flags.name);
 		try { console.log(device.sshPublicKey); } finally { await device.release(); }
@@ -100,7 +114,19 @@ async function main([command, ...args]: string[]) {
 	const knownHosts = localPath(flags["known-hosts"]);
 	await verifyHost(host, Number(port), knownHosts);
 	const device = await openDevice(stateDir, false);
-	try { await connect(stateDir, device, host, Number(port), knownHosts); } finally { await device.release(); }
+	try {
+		if (!approve) return await connect(stateDir, device, host, Number(port), knownHosts);
+		if (!flags.file || !flags["relay-root"]) throw new BridgeError("USAGE", "Approval requires --file and --relay-root.");
+		const input = normalizePathInput(JSON.parse(await readPathInput(flags.file)));
+		const grant = { schema: 1, kind: "standalone-paths", host, remoteCommand: "false", deviceId: device.identity.device.id,
+			stateDir, relayRoot: remotePath(flags["relay-root"]), dedicatedKey: { identityFile: device.identityFile, knownHosts, port: Number(port) } };
+		await privateDirectory(data);
+		const file = path.join(data, "client-resume.json");
+		const prior = await readOptionalJson(file);
+		if (prior === undefined) await writePrivateJson(file, grant);
+		else if (JSON.stringify(prior) !== JSON.stringify(grant)) throw new BridgeError("PROFILE_CONFLICT", "Keep the original approved host, port, pins and relay root.");
+		await approveClientPaths(data, input);
+	} finally { await device.release(); }
 }
 
 if (import.meta.main) {

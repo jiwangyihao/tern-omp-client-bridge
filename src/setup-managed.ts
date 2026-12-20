@@ -232,7 +232,7 @@ export async function runManagedService(options: ManagedOptions): Promise<void> 
 			const identity = await loadClientIdentity(stateDir, { expectedDeviceId: options.expectedDeviceId });
 			// Recheck revocation after package/identity IO, immediately before creating the client.
 			if (options.resumePluginData !== undefined) await validateClientResumeLaunch(options, true);
-			service = await startClientService({ stateDir, identity, serverName: options.host, connection: { kind: "ssh", host: options.host, remoteCommand: options.remoteCommand }, lifecycle: { instance, packageDigest: digest, onShutdown: () => stopped.resolve() } });
+			service = await startClientService({ stateDir, identity, serverName: options.host, pathPluginData: options.resumePluginData, connection: { kind: "ssh", host: options.host, remoteCommand: options.remoteCommand }, lifecycle: { instance, packageDigest: digest, onShutdown: () => stopped.resolve() } });
 		}
 		await writePrivateJson(recordFile, { schema: 1, kind: options.kind, pid: process.pid, instance, ownership: "managed", startedAt: Date.now(), packageRoot: path.resolve(options.packageRoot), packageDigest: digest, runtime: process.execPath, ...(options.host ? { host: options.host } : {}) });
 		await stopped.promise;
