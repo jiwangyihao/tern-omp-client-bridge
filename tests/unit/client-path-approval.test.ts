@@ -2,7 +2,7 @@
 import { ClientResumePlanSchema, type ClientResumePlan } from "../../src/route-grant.ts";
 import { afterEach, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmod, chown, cp, link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, chown, cp, link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { approveClientPaths, ClientPathAclAccess, connectionForPath, disableClientPaths, loadClientPaths, loadOriginalPathTrust, normalizePathInput, originalGrantMatches, setClientPathsPaused, validateClientPathAuthorization, type ClientPath } from "../../src/client-paths.ts";
@@ -440,17 +440,19 @@ test("Windows ACL adapter: no opt-in performs zero ACL work, including a missing
 test("Windows ACL adapter: concurrent delayed loads share one complete batch and do not block other work", async () => {
 	const f = await fixture();
 	await approved(f);
-	const gate = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+	const root = await realpath(f.data);
+	const gate = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<{ files: readonly string[]; ancestors: readonly string[] }>();
 	let inspections = 0, unrelatedWork = 0;
 	const acl = new ClientPathAclAccess(async (files, ancestors) => {
 		inspections++;
-		expect(files).toEqual(expect.arrayContaining([f.data, f.grantFile, f.approvalFile, path.join(f.data, "paths-paused")]));
-		expect(ancestors).toContain(path.dirname(f.data));
-		entered.resolve(); await gate.promise;
+		entered.resolve({ files, ancestors }); await gate.promise;
 	});
 	const pending = Promise.all([currentPolicy(f, acl), currentPolicy(f, acl)]);
 	try {
-		await entered.promise;
+		const { files, ancestors } = await entered.promise;
+		expect(files).toEqual(expect.arrayContaining([root, path.join(root, "client-resume.json"), path.join(root, "paths-v1.json"), path.join(root, "paths-paused")]));
+		expect(ancestors).toContain(path.dirname(root));
 		await Promise.resolve().then(() => { unrelatedWork++; });
 		expect(unrelatedWork).toBe(1);
 		expect(inspections).toBe(1);
