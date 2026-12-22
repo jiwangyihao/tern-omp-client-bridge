@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import path from "node:path";
+import { absoluteCwd } from "./exec-cwd.ts";
 import { MAX_ADMIN_EXEC_TIMEOUT_MS } from "./admin-protocol.ts";
 import { bindingTerminalText } from "./binding-cli.ts";
 import { directClientExec, directClientPull, directClientPush, joinCommandArgs, listOnlineClients, type DirectExecResult, type DirectPullResult, type DirectPushResult } from "./client-control.ts";
@@ -30,7 +31,8 @@ Notes:
   - <CLIENT_ID_OR_NAME> matches an exact online client ID first, otherwise a unique online display name.
     Ambiguous duplicate names are rejected; use the exact ID from "client list".
   - --state-dir must be an absolute path on the Linux agent host; omitted uses TERN_OMP_BRIDGE_HOME or default.
-  - --cwd and <REMOTE_PATH> are passed to the target client as-is (POSIX or Windows paths supported).
+  - --cwd must be absolute on the target client. Omit it for a private temporary directory removed after exec.
+  - <REMOTE_PATH> is passed to the target client as-is (POSIX or Windows paths supported).
   - --timeout is in milliseconds (0 disables the command deadline; max ${MAX_ADMIN_EXEC_TIMEOUT_MS}ms).
   - client exec forwards stdout/stderr directly and exits with the remote exit code (124 on timeout).
   - client push/pull transfer arbitrary binary files in chunks with end-to-end SHA-256 verification.
@@ -102,7 +104,7 @@ export function parseClientControlArguments(args: readonly string[]): ClientCont
 				stateDir = value;
 			} else if (key === "cwd") {
 				if (cwd !== undefined) usage("Duplicate --cwd");
-				cwd = safePathArg(value, "--cwd");
+				cwd = absoluteCwd(safePathArg(value, "--cwd"));
 			} else if (key === "timeout") {
 				if (timeoutMs !== undefined) usage("Duplicate --timeout");
 				if (!/^(?:0|[1-9][0-9]*)$/.test(value)) usage("--timeout must be a nonnegative integer in milliseconds");

@@ -8,6 +8,7 @@ import type { Subprocess } from "bun";
 import { getAgentDir } from "@oh-my-pi/pi-utils/dirs";
 import { BridgeError, type ExecuteRequest, type ExecutionOptions, type Executor, type ToolResult } from "../protocol.ts";
 import { assertSupportedRuntime } from "../config.ts";
+import { absoluteCwd } from "../exec-cwd.ts";
 import type { InteractionHandler } from "./interactions.ts";
 import { WorkerOutputSchema, type WorkerInput, type WorkerOutput } from "./messages.ts";
 import type { RuntimeEnvironment } from "./environment.ts";
@@ -43,8 +44,9 @@ class RuntimeProcess {
 	#booted = false;
 	#initialized = false;
 
-	private constructor(readonly dir: string, private readonly options: OmpRuntimeOptions, contextId: string, owner: string, nativeRoot: string, private readonly rootAlias?: string) {
-		this.#initialization = { type: "init", cwd: resolve(options.cwd ?? homedir()), stateDir: dir, owner, contextId, agentDir: getAgentDir(), configFiles: process.env.PI_CONFIG_FILES?.split(delimiter).filter(Boolean) ?? [], hasInteractions: options.onInteraction !== undefined };
+	private constructor(readonly dir: string, private readonly options: OmpRuntimeOptions, contextId: string, owner: string, nativeRoot: string, private readonly workDir?: string, private readonly rootAlias?: string) {
+		const cwd = workDir ?? absoluteCwd(options.cwd, process.platform);
+		this.#initialization = { type: "init", cwd, stateDir: dir, owner, contextId, agentDir: getAgentDir(), configFiles: process.env.PI_CONFIG_FILES?.split(delimiter).filter(Boolean) ?? [], hasInteractions: options.onInteraction !== undefined };
 		// SDK config roots and daemon/Python/browser caches must not attach to a different OMP process.
 		// Keep the actual user's HOME, PATH and OS shell; these are not an emulated POSIX device.
 		const env: Record<string, string | undefined> = { ...process.env };
@@ -57,7 +59,7 @@ class RuntimeProcess {
 		env.XDG_DATA_HOME = join(dir, "xdg-data");
 		env.XDG_CACHE_HOME = join(dir, "xdg-cache");
 		const subprocess = Bun.spawn([process.execPath, fileURLToPath(new URL("./worker.ts", import.meta.url))], {
-			cwd: options.cwd ?? homedir(), env, stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true,
+			cwd, env, stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true,
 			ipc: (message, child) => {
 				const parsed = WorkerOutputSchema.safeParse(message);
 				if (parsed.success) this.#receive(parsed.data);
@@ -84,6 +86,7 @@ class RuntimeProcess {
 		const nativeDir = join(dir, "native");
 		await mkdir(nativeDir, { recursive: true, mode: 0o700 });
 		let rootAlias: string | undefined;
+		let workDir: string | undefined;
 		let nativeRoot = nativeDir;
 		try {
 			// SDK config roots are HOME-relative. A Windows junction preserves the user's
@@ -93,8 +96,10 @@ class RuntimeProcess {
 				nativeRoot = join(rootAlias, "config");
 				await symlink(nativeDir, nativeRoot, "junction");
 			}
-			return new RuntimeProcess(dir, options, contextId, owner, nativeRoot, rootAlias);
+			if (options.cwd === undefined) workDir = await mkdtemp(join(absoluteCwd(tmpdir(), process.platform), "tern-omp-bridge-work-"));
+			return new RuntimeProcess(dir, options, contextId, owner, nativeRoot, workDir, rootAlias);
 		} catch (error) {
+			if (workDir) await rm(workDir, { recursive: true, force: true });
 			if (rootAlias) await rm(rootAlias, { recursive: true, force: true });
 			throw error;
 		}
@@ -255,6 +260,7 @@ class RuntimeProcess {
 				this.#process.kill("SIGKILL");
 				await this.#process.exited;
 				if (!this.#retainedState) {
+					if (this.workDir) await rm(this.workDir, { recursive: true, force: true });
 					await rm(this.dir, { recursive: true, force: true });
 					if (this.rootAlias) await rm(this.rootAlias, { recursive: true, force: true });
 				}
@@ -273,6 +279,7 @@ export class OmpRuntime implements Executor {
 
 	constructor(private readonly options: OmpRuntimeOptions) {
 		assertSupportedRuntime();
+		if (options.cwd !== undefined) absoluteCwd(options.cwd, process.platform);
 	}
 
 	async execute(request: ExecuteRequest, options?: ExecutionOptions): Promise<ToolResult> {
@@ -280,6 +287,7 @@ export class OmpRuntime implements Executor {
 		options?.signal?.throwIfAborted();
 		const { sessionId, contextId, device } = request.target;
 		if (device.platform !== process.platform) throw new BridgeError("platform_mismatch", `Invocation targets ${device.platform}, but this executor is ${process.platform}`);
+		if (request.tool === "bash" && request.params.cwd !== undefined) absoluteCwd(request.params.cwd, device.platform);
 		const key = JSON.stringify([sessionId, contextId, device.id]);
 		let entry = this.#contexts.get(key);
 		if (!entry) {
@@ -313,7 +321,7 @@ export class OmpRuntime implements Executor {
 }
 
 /** Read native configuration/executable discovery in a temporary isolated worker; never scan devices. */
-export async function inspectRuntimeEnvironment(cwd: string = homedir()): Promise<RuntimeEnvironment> {
+export async function inspectRuntimeEnvironment(cwd?: string): Promise<RuntimeEnvironment> {
 	assertSupportedRuntime();
 	const dir = await mkdtemp(join(tmpdir(), "tern-runtime-inspect-"));
 	const runtime = await RuntimeProcess.start(dir, { stateDir: dir, cwd }, "inspect", crypto.randomUUID());

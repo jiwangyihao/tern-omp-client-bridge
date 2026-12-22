@@ -255,13 +255,31 @@ linuxTest("direct CLI rejects unknown clients, duplicate online client names, mi
 	expect(ambiguous.stderr).toContain(second!.id);
 
 	// Targeting by exact client ID still dispatches cleanly to the selected client!
-	const exactFirst = await runCli(["client", "exec", first!.id, "--state-dir", serverState, "--", "pwd"]);
+	for (const cwd of ["", "   ", "../project", "C:\\Windows"]) {
+		const invalid = await runCli(["client", "exec", first!.id, "--state-dir", serverState, "--cwd", cwd, "--", "pwd"]);
+		expect(invalid.code).not.toBe(0);
+		expect(invalid.stderr).toContain("cwd");
+	}
+	const exactFirst = await runCli(["client", "exec", first!.id, "--state-dir", serverState, "--json", "--",
+		process.execPath, "-e", "console.log(JSON.stringify({ cwd: process.cwd(), HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }))"]);
 	expect(exactFirst.code).toBe(0);
-	expect(exactFirst.stdout.trim()).toBe(first!.cwd);
+	const result = JSON.parse(exactFirst.stdout);
+	const child = JSON.parse(result.stdout);
+	const firstWork = child.cwd;
+	expect(result.client.id).toBe(first!.id);
+	expect(result.cwd).toBe(firstWork);
+	expect(child.HOME).toBe(process.env.HOME);
+	expect(child.USERPROFILE).toBe(process.env.USERPROFILE);
+	expect(firstWork).not.toBe(child.USERPROFILE);
+	expect(path.dirname(path.dirname(firstWork))).toBe(os.tmpdir());
+	expect(firstWork).not.toBe(os.homedir());
+	expect(firstWork).not.toBe(first!.cwd);
+	await expect(readdir(firstWork)).rejects.toMatchObject({ code: "ENOENT" });
 
 	const exactSecond = await runCli(["client", "exec", second!.id, "--state-dir", serverState, "--", "pwd"]);
 	expect(exactSecond.code).toBe(0);
-	expect(exactSecond.stdout.trim()).toBe(second!.cwd);
+	expect(exactSecond.stdout.trim()).not.toBe(firstWork);
+	expect(exactSecond.stdout.trim()).not.toBe(second!.cwd);
 
 	// Unknown client fails with CLIENT_NOT_FOUND.
 	const missingClient = await runCli(["client", "exec", "NoSuchClient", "--state-dir", serverState, "--", "pwd"]);

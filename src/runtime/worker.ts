@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { absoluteCwd } from "../exec-cwd.ts";
 import { validateAgentToolArguments, type AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { getDaemonRuntimeDir, VERSION } from "@oh-my-pi/pi-utils";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -330,6 +331,7 @@ function guardedTool(tool: Tool, resolveOwner?: () => Invocation | undefined): T
 				const context = nativeContext(current);
 				if (!current) throw new Error("Native tool call has no invocation owner");
 				signal?.throwIfAborted();
+				if (tool.name === "bash" && params.cwd !== undefined) absoluteCwd(params.cwd, process.platform);
 				if (tool.name === "bash" && params.pty === true && !params.name) throw new BridgeError("interactive_pty_unavailable", "Unnamed PTY commands require OMP's terminal overlay, not a permission dialog. Supply a unique name to use a real native managed PTY and proc:// stdin/output/kill.");
 				// The language-scoped Eval tool applies policy once, after acquiring its
 				// invocation owner. Prompting here too would duplicate native approval.

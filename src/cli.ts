@@ -3,6 +3,7 @@
 import { readPathInput } from "./path-input.ts";
 import { provisionBrokerProofKey } from "./broker-proof-key.ts";
 import path from "node:path";
+import { absoluteCwd } from "./exec-cwd.ts";
 import { z } from "zod";
 import { assertSupportedRuntime, defaultStateDir, loadClientIdentity } from "./config.ts";
 import { BridgeError } from "./protocol.ts";
@@ -264,12 +265,13 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 		case "client": {
 			const host = options.get("host");
 			if (!host || host.startsWith("-") || /\s/.test(host)) throw new BridgeError("USAGE", "client requires --host with one SSH host alias");
+			const cwd = options.has("cwd") ? absoluteCwd(options.get("cwd"), process.platform) : undefined;
 			await serve(async () => {
 				const identity = await loadClientIdentity(stateDir, options.has("name") ? { name: options.get("name")! } : {});
 				return startClientService({
 					identity, stateDir, serverName: host,
 					pathPluginData: options.get("plugin-data"),
-					...(options.has("cwd") ? { cwd: path.resolve(options.get("cwd")!) } : {}),
+					cwd,
 					connection: { kind: "ssh", host, remoteCommand: options.get("remote-command") ?? "tern-omp-bridge relay" },
 				});
 			}, "client-ready");

@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import { absoluteCwd } from "./exec-cwd.ts";
 import { adminRequest } from "./admin-socket.ts";
 import { isRecord } from "./json.ts";
 import { BridgeError, type DeviceDescriptor, type DeviceStatus, type ToolName, type ToolParameters, type ToolResult } from "./protocol.ts";
@@ -233,9 +234,11 @@ display({ read: __read });
 
 /** Execute a command directly on an online Client through the broker's local admin socket. */
 export async function directClientExec(options: DirectExecOptions): Promise<DirectExecResult> {
+	if (options.cwd !== undefined) absoluteCwd(options.cwd);
 	const signal = options.signal ?? new AbortController().signal;
 	const devices = await listOnlineClients(options.stateDir, signal);
 	const client = resolveOnlineClient(devices, options.target);
+	if (options.cwd !== undefined) absoluteCwd(options.cwd, client.platform);
 	const contextId = `admin-exec:${crypto.randomUUID()}`;
 	let tempDirCreated = false;
 	let tempDirCleaned = false;
@@ -280,15 +283,17 @@ display({ ok: true });
 				language: "js",
 				timeout: EVAL_STEP_TIMEOUT_SEC,
 				code: `
-import { mkdtempSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, isAbsolute } from "node:path";
+if (!isAbsolute(tmpdir())) throw new Error("Client temporary directory must be absolute");
 const __dir = mkdtempSync(join(tmpdir(), "tern-admin-exec-"));
-try { chmodSync(__dir, 0o700); } catch {}
+const __work = join(__dir, "work");
+${options.cwd === undefined ? 'mkdirSync(__work, { mode: 0o700 });' : ""}
 const __stdoutPath = join(__dir, "stdout");
 const __stderrPath = join(__dir, "stderr");
 globalThis.__ternExec = { dir: __dir, stdoutPath: __stdoutPath, stderrPath: __stderrPath };
-display({ dir: __dir, stdoutPath: __stdoutPath, stderrPath: __stderrPath });
+display({ cwd: __work, stdoutPath: __stdoutPath, stderrPath: __stderrPath });
 `,
 			},
 			signal,
@@ -299,6 +304,7 @@ display({ dir: __dir, stdoutPath: __stdoutPath, stderrPath: __stderrPath });
 		const stderrPath = typeof init.stderrPath === "string" ? init.stderrPath : "";
 		if (!stdoutPath || !stderrPath) throw new BridgeError("INVALID_REMOTE_RESPONSE", "Remote client did not return temporary stream paths.");
 		tempDirCreated = true;
+		const cwd = options.cwd ?? absoluteCwd(init.cwd, client.platform);
 
 		// Ordinary SDK Bash uses embedded brush POSIX syntax on all platforms including Windows.
 		const outBash = quotePosixToken(stdoutPath.replaceAll("\\", "/"));
@@ -316,7 +322,7 @@ display({ dir: __dir, stdoutPath: __stdoutPath, stderrPath: __stderrPath });
 		const bashParams: ToolParameters = {
 			command: wrappedCommand,
 			timeout: bashTimeoutSec,
-			...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+			cwd,
 		};
 
 		let timedOut = false;
@@ -455,7 +461,7 @@ display({ ok: true });
 		return {
 			client,
 			command: options.command,
-			...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+			cwd,
 			exitCode,
 			timedOut,
 			stdout,
