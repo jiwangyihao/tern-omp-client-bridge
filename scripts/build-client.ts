@@ -95,6 +95,7 @@ async function compilerRuntime(directory: string, target: PortableTarget): Promi
 const sources = new Set([
 	"src/client-path-router.ts", "src/client-paths.ts", "src/path-proof.ts", "src/route-grant.ts", "src/path-input.ts",
 	"src/api.ts", "src/client.ts", "src/client-transport.ts", "src/config.ts",
+	"src/exec-cwd.ts",
 	"src/json.ts", "src/protocol.ts", "src/schemas.ts", "src/setup-state.ts",
 	"src/standalone.ts", "src/standalone-profile.ts", "src/wire.ts", "src/runtime/environment.ts",
 	"src/runtime/index.ts", "src/runtime/interactions.ts", "src/runtime/messages.ts", "src/runtime/worker.ts",
