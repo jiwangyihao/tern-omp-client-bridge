@@ -130,6 +130,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 	const filePickerRequests = new Set<AbortController>();
 	const seenCalls = new Set<string>();
 	const tasks = new Set<Promise<unknown>>();
+	let pendingIo = 0;
 	const responseDeliveries = new WeakMap<object, ResultDelivery>();
 	const ownedContexts = new Set<string>();
 	const connectionWaiters = new Set<ConnectionWaiter>();
@@ -151,8 +152,9 @@ export async function startClientService(options: ClientServiceOptions): Promise
 	let retireActive: ((error: Error) => void) | undefined;
 
 	function maintenanceBusy(ownRequests = 0): boolean {
-		return tasks.size > ownRequests || ownedContexts.size > 0 || resettingContexts !== undefined
-			|| source.hasPendingCaptures() || capturesInUse.size > 0 || pendingIntents.size > 0 || interactions.size > 0
+		expireUiReceipts();
+		return tasks.size > ownRequests || pendingIo > 0 || ownedContexts.size > 0 || resettingContexts !== undefined
+			|| source.hasPendingCaptures() || capturesInUse.size > 0 || pendingIntents.size > 0 || admittedIntents.size > 0 || interactions.size > 0
 			|| clipboardRequests.size > 0 || filePickerRequests.size > 0;
 	}
 
@@ -184,6 +186,12 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		tasks.add(promise);
 		void promise.finally(() => tasks.delete(promise)).catch(() => {});
 		return promise;
+	}
+	// Native reads can outlive a disconnected caller, and RPC writes outlive the
+	// handler. Block idle upgrades without making explicit close wait on them.
+	function observeIo<T>(promise: Promise<T>): Promise<T> {
+		pendingIo++;
+		return promise.finally(() => { pendingIo--; });
 	}
 	function requestPeer(): RpcPeer {
 		if (closed || !connected || !peer) throw new BridgeError("CLIENT_OFFLINE", "The client is offline; this operation was not queued or replayed");
@@ -424,14 +432,23 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		}
 	}
 
+	async function disposeContext(contextId: string): Promise<void> {
+		// The runtime detaches this generation synchronously. An execution may
+		// create a replacement under the same ID while the old worker exits.
+		const owned = ownedContexts.delete(contextId);
+		try { await runtime.disposeContext(contextId); }
+		catch (error) {
+			if (owned) ownedContexts.add(contextId);
+			throw error;
+		}
+	}
 	async function execute(owner: RpcPeer, method: string, body: unknown, context: RpcContext): Promise<unknown> {
 		if (draining) throw new BridgeError("CLIENT_UPDATING", "The client is switching its managed runtime; this operation was not dispatched or replayed");
 		if (method === "context.close") {
 			await resettingContexts;
 			const input = ContextCloseSchema.parse(body);
 			for (const interaction of [...interactions.values()]) if (interaction.request.contextId === input.contextId) interaction.finish(null);
-			await runtime.disposeContext(input.contextId);
-			ownedContexts.delete(input.contextId);
+			await disposeContext(input.contextId);
 			return { ok: true };
 		}
 		await resettingContexts;
@@ -455,9 +472,9 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			if (generation !== brokerGeneration || !peer || !connected || closed) return;
 			const destination = peer;
 			if (!activeRoute?.candidate) destination.notify("tool.background", { requestId: request.target.requestId, result });
-			else void admitBusiness(destination).then(() => {
+			else void track(admitBusiness(destination).then(() => {
 				if (generation === brokerGeneration && destination === peer && connected && !closed) destination.notify("tool.background", { requestId: request.target.requestId, result });
-			}, () => {}); // Revoked/offline notifications are never replayed.
+			}, () => {})); // Revoked/offline notifications are never replayed.
 		};
 		delivery.flush = () => { for (const result of background) deliver(result); background.length = 0; };
 		return await runtime.execute(request, { signal: context.signal, onUpdate: result => context.update(result), onBackgroundResult: result => {
@@ -466,13 +483,16 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		} });
 	}
 
-	async function dial(): Promise<void> {
-		if (closed) return;
+	async function dial(originalRoute = false): Promise<void> {
+		if (closed || draining) return;
 		let route: DialRoute | number;
-		try { route = paths ? await paths.next() : { connection: options.connection }; }
-		catch { if (!closed) reconnect = setTimeout(() => void dial(), 5_000); return; }
-		if (closed) return;
+		try { route = paths ? await observeIo(paths.next()) : { connection: options.connection }; }
+		catch { if (!closed && !draining) reconnect = setTimeout(() => void dial(), 5_000); return; }
+		if (closed || draining) return;
 		if (typeof route === "number") { reconnect = setTimeout(() => void dial(), route); return; }
+		if (originalRoute && !paths && route.connection.kind === "ssh" && route.connection.dedicatedKey?.preferredIp) {
+			route = { connection: { ...route.connection, dedicatedKey: { ...route.connection.dedicatedKey, preferredIp: undefined } } };
+		}
 		connect(route);
 	}
 
@@ -485,7 +505,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 		const deliveries = new Map<string, ResultDelivery>();
 		const owner: RpcPeer = new RpcPeer(async frame => {
 			if (!channel) throw new BridgeError("CLIENT_OFFLINE", "Outbound client transport is unavailable");
-			await channel.send(frame);
+			await observeIo(channel.send(frame));
 			if (frame.kind === "result") {
 				const delivery = deliveries.get(frame.id);
 				if (delivery) { deliveries.delete(frame.id); delivery.sent = true; delivery.flush?.(); }
@@ -494,13 +514,15 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			// The broker can send pending disposals *before* returning register. Never give
 			// an unproved candidate this exception, even if it knows an old context ID.
 			if (method === "context.close" && (!disposalAdmitted || failed || peer !== owner)) throw new BridgeError("NOT_REGISTERED", "Context disposal requires the authenticated registration channel.");
+			if (closed || draining) throw new BridgeError("CLIENT_UPDATING", "The client is closing; this operation was not dispatched or replayed");
 			if (route.candidate) {
 				if (!disposalAdmitted || failed || peer !== owner) throw new BridgeError("NOT_REGISTERED", "Candidate has not proved the original broker.");
-				try { await paths!.check(route); } catch (e) { disconnect(e instanceof Error ? e : new Error("Path approval unavailable")); throw e; }
+				try { await observeIo(paths!.check(route)); } catch (e) { disconnect(e instanceof Error ? e : new Error("Path approval unavailable")); throw e; }
 				if (failed || closed || peer !== owner) throw new BridgeError("NOT_REGISTERED", "Candidate connection is no longer current.");
 			}
 			return track(execute(owner, method, body, context));
 		}, (name, body) => {
+			if (closed || draining) return;
 			if (name !== "challenge") { onEvent(owner, name, body); return; }
 			if (authenticating || connected || failed || peer !== owner) throw new BridgeError("INVALID_CHALLENGE", "Unexpected repeated registration challenge");
 			authenticating = true;
@@ -525,7 +547,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 						for (const job of uploading) job.controller.abort(reason);
 						for (const job of transfers.values()) if (job.status?.phase !== "attached" && job.status?.phase !== "cancelled") update(job, { phase: "failed", error: reason.message });
 						resettingContexts = Promise.all([
-							...[...ownedContexts].map(async contextId => { await runtime.disposeContext(contextId); ownedContexts.delete(contextId); }),
+							...[...ownedContexts].map(disposeContext),
 							...uploading.map(job => job.done),
 						]).then(() => undefined);
 					}
@@ -540,7 +562,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 				for (const waiter of [...connectionWaiters]) waiter.resolve();
 			})().catch(disconnect));
 		});
-		function disconnect(error: Error): void {
+		function disconnect(error: Error, originalRoute = false): void {
 			if (failed) return;
 			failed = true; disposalAdmitted = false; owner.close(error);
 			const retiring = channel?.close();
@@ -559,12 +581,13 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			}
 			// Break before make. No parallel registered path and no queue of operations to replay.
 			track(Promise.allSettled([retiring, paths?.stopObserving()]).then(() => {
-				if (!closed) reconnect = setTimeout(() => void dial(), 1000);
+				if (!closed && !draining) reconnect = setTimeout(() => void dial(originalRoute), 1000);
 			}));
 		}
 		peer = owner;
 		retireActive = disconnect;
 		try {
+			// Registration errors can carry peer-supplied codes; only the local transport can authorize fallback.
 			channel = openClientTransport(route.connection, value => {
 				try {
 					const frame = IncomingCallSchema.safeParse(value);
@@ -574,7 +597,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 					}
 					owner.receive(value);
 				} catch (error) { disconnect(error instanceof Error ? error : new Error(String(error))); }
-			}, disconnect);
+			}, error => disconnect(error, error instanceof BridgeError && error.code === "PREFERRED_UNREACHABLE"));
 			transport = channel;
 			handshake = setTimeout(() => disconnect(new BridgeError("REGISTRATION_TIMEOUT", "The outbound relay did not complete signed registration")), REQUEST_TIMEOUT);
 		} catch (error) { disconnect(error instanceof Error ? error : new Error(String(error))); }
@@ -598,6 +621,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 			}
 			if (request.method !== "POST") return Response.json({ error: "Unknown local UI endpoint" }, { status: 404 });
 			const body = await jsonBody(request);
+			if (closed) return Response.json({ error: "Client service is closing", code: "CLIENT_CLOSED" }, { status: 503 });
 			if (draining) throw new BridgeError("CLIENT_UPDATING", "The client is switching its managed runtime; no new operation was admitted");
 			if (route === "/v1/lifecycle/shutdown" && options.lifecycle) {
 				const expected = ClientShutdownSchema.parse(body);
@@ -662,7 +686,7 @@ export async function startClientService(options: ClientServiceOptions): Promise
 					const abort = () => reading.reject(signal.reason);
 					signal.addEventListener("abort", abort, { once: true });
 					try {
-						void reader().then(reading.resolve, reading.reject);
+						void observeIo(reader()).then(reading.resolve, reading.reject);
 						const value = await reading.promise;
 						signal.throwIfAborted();
 						if (owner !== requestPeer()) throw new BridgeError("CLIENT_OFFLINE", "The original clipboard transfer connection was lost");

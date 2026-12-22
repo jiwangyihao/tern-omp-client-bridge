@@ -139,7 +139,7 @@ export async function acquireBootstrapLock(installation: string, recover: boolea
 	return () => rm(ownerPath, { force: true });
 }
 
-async function bootstrap(source: string, data: string, host: string | undefined, recover: boolean): Promise<void> {
+async function bootstrap(source: string, data: string, host: string | undefined, recover: boolean, stageDigest?: string): Promise<void> {
 	const maintenance = host === undefined;
 	let message = "Cannot prepare private package storage. Check plugin data permissions and retry.";
 	let stageName = "package";
@@ -148,12 +148,16 @@ async function bootstrap(source: string, data: string, host: string | undefined,
 	const dependencyStage = path.join(installation, `.dependencies-${crypto.randomUUID()}`);
 	let releaseLock: (() => Promise<void>) | undefined;
 	let backendStarted = false;
-	const progress = (status: "installing" | "failed" | "ready" | "waiting" | "blocked") => atomicJson(path.join(data, maintenance ? "client-maintenance.json" : "setup-state.json"), { schema: 1, status, stage: stageName, message, updatedAt: Date.now() });
+	const progress = (status: "installing" | "failed" | "ready" | "waiting" | "blocked") => stageDigest !== undefined ? Promise.resolve() : atomicJson(path.join(data, maintenance ? "client-maintenance.json" : "setup-state.json"), { schema: 1, status, stage: stageName, message, updatedAt: Date.now() });
 	try {
 		if (maintenance) {
 			const eligibility = await maintenanceEligibility(data);
+			if (stageDigest !== undefined && eligibility !== "eligible") throw new Error("Staging requires the original recovery approval");
 			if (eligibility !== "eligible") { console.log(JSON.stringify({ kind: "client-maintenance", status: eligibility })); return; }
-			if (await optionalJson(path.join(source, ".bridge-install-journal.json")) !== undefined) { console.log(JSON.stringify({ kind: "client-maintenance", status: "retry", code: "INSTALL_IN_PROGRESS" })); return; }
+			if (await optionalJson(path.join(source, ".bridge-install-journal.json")) !== undefined) {
+				if (stageDigest !== undefined) throw new Error("Installation in progress");
+				console.log(JSON.stringify({ kind: "client-maintenance", status: "retry", code: "INSTALL_IN_PROGRESS" })); return;
+			}
 		}
 		await realDirectory(data);
 		await realDirectory(installation);
@@ -163,6 +167,7 @@ async function bootstrap(source: string, data: string, host: string | undefined,
 		await progress("installing");
 		const files = await packageFiles(source);
 		const sourceHash = await fingerprint(source, files);
+		if (stageDigest !== undefined && sourceHash !== stageDigest) throw new Error("Unreviewed source");
 		const dependencies = await fingerprint(source, ["package.json", "bun.lock"]);
 		const runtime = `${process.platform}-${process.arch}`;
 		const packages = path.join(installation, "packages");
@@ -222,6 +227,11 @@ async function bootstrap(source: string, data: string, host: string | undefined,
 			await atomicJson(path.join(temporary, ".bridge-installation.json"), marker);
 			await rename(temporary, managed);
 		}
+		if (stageDigest !== undefined) {
+			if (await fingerprint(managed, await packageFiles(managed)) !== stageDigest) throw new Error("Staged release differs from reviewed package");
+			console.log(JSON.stringify({ kind: "client-staged", packageRoot: managed, packageDigest: sourceHash }));
+			return;
+		}
 		if (maintenance) {
 			stageName = "client";
 			message = "Checking the running client and preparing a safe local update; existing services remain available.";
@@ -243,14 +253,17 @@ async function bootstrap(source: string, data: string, host: string | undefined,
 			}
 			const receipt: unknown = JSON.parse(output);
 			if (!isMetadata(receipt) || receipt.kind !== "client-resumed" || typeof receipt.connected !== "boolean" || typeof receipt.upgradeRequired !== "boolean") throw new Error("Invalid client maintenance receipt");
-			await atomicJson(path.join(installation, "current.json"), { schema: 1, packageRoot: managed, fingerprint: sourceHash });
+			const ready = !receipt.upgradeRequired && receipt.connected && receipt.ownership === "managed" && receipt.packageDigest === sourceHash && receipt.packageRoot === managed && receipt.runtime === process.execPath;
+			if (ready) {
+				await atomicJson(path.join(installation, "current.json"), { schema: 1, packageRoot: managed, fingerprint: sourceHash });
+			}
 			const blocked = receipt.upgradeRequired && (receipt.updateDeferred === "legacy" || receipt.updateDeferred === "unmanaged");
-			message = !receipt.upgradeRequired ? "The requested client package is running."
+			message = !receipt.upgradeRequired ? ready ? "The requested client package is running." : "Waiting for signed registration of the requested managed client."
 				: receipt.updateDeferred === "legacy" ? "The old client lacks safe update support; explicit legacy migration is required."
 				: receipt.updateDeferred === "unmanaged" ? "Update this client through its original owner."
 				: receipt.updateDeferred === "rollback" ? "The previous client was restored; an automatic retry is pending."
 				: "Active client work prevents an update; automatic maintenance will retry.";
-			await progress(blocked ? "blocked" : receipt.upgradeRequired ? "waiting" : "ready");
+			await progress(blocked ? "blocked" : ready ? "ready" : "waiting");
 			console.log(output.trim());
 			return;
 		}
@@ -263,6 +276,7 @@ async function bootstrap(source: string, data: string, host: string | undefined,
 		const child = Bun.spawn([process.execPath, path.join(managed, "src", "cli.ts"), "setup", "--host", host, "--plugin-data", data, "--package-root", managed], { cwd: managed, stdin: "ignore", stdout: "inherit", stderr: "ignore" });
 		if (await child.exited !== 0) throw new Error("Backend setup failed");
 	} catch (error) {
+		if (stageDigest !== undefined) throw error;
 		if (error instanceof BootstrapLockError) { message = error.message; stageName = error.recoveryRequired ? "lock_recovery_required" : "lock_busy"; }
 		if (maintenance) {
 			await progress("failed").catch(() => undefined);
@@ -305,6 +319,7 @@ async function build(): Promise<void> {
 if (import.meta.main) {
 	if (process.argv[2] === "bootstrap" && (process.argv.length === 6 || (process.argv.length === 7 && process.argv[6] === "--recover-lock"))) await bootstrap(path.resolve(process.argv[3]!), path.resolve(process.argv[4]!), process.argv[5]!, process.argv[6] === "--recover-lock");
 	else if (process.argv[2] === "maintain-client" && process.argv.length === 5) await bootstrap(path.resolve(process.argv[3]!), path.resolve(process.argv[4]!), undefined, false);
+	else if (process.argv[2] === "stage-client" && process.argv.length === 6 && /^[a-f0-9]{64}$/.test(process.argv[5]!)) await bootstrap(path.resolve(process.argv[3]!), path.resolve(process.argv[4]!), undefined, false, process.argv[5]);
 	else if (process.argv.length === 2) await build();
 	else { console.error("Invalid package preparation arguments"); process.exitCode = 1; }
 }

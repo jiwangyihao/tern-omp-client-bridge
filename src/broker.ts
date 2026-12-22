@@ -18,6 +18,7 @@ import { RpcPeer, TRANSPORT_PROBE_INTERVAL_MS, TRANSPORT_PROBE_TIMEOUT_MS, Trans
 import { handleAdminBinding, type LiveRegistration } from "./admin-bindings.ts";
 import type { AdminReply, AdminRequest } from "./admin-protocol.ts";
 import { prepareAdminStateDirectory, startAdminSocket } from "./admin-socket.ts";
+import { BrokerActivity } from "./broker-activity.ts";
 import { BrokerPathProof } from "./path-proof.ts";
 
 const RegistrationSchema = z.object({ device: DeviceDescriptorSchema, publicKey: z.string().max(4096), signature: z.string().max(1024), pathProof: z.string().max(128).optional() });
@@ -39,7 +40,7 @@ interface DraftData { role: "draft"; id: string; sessionId: string; draftToken: 
 type SocketData = ClientData | WatchData | DraftData;
 type Socket = ServerWebSocket<SocketData>;
 interface Intent { readonly id: string; readonly clientId: string; readonly input: UiIntentInput; readonly destinationId: string; readonly sessionId: string; readonly draftToken: string; readonly expiresAt: number; phase: "pending" | "claimed" | "finished"; handedOff?: boolean }
-interface UploadOwner { readonly clientId: string; readonly view: ResolvedView }
+interface UploadOwner { readonly clientId: string; readonly view: ResolvedView; awaitingAttachment?: boolean }
 interface PanelRecord { readonly clientId: string; state: PanelState; snapshot?: NativePanelSnapshot; expiresAt: number }
 interface Context { readonly sessionId: string; readonly clients: Set<string>; closing?: Promise<void> }
 interface Call { readonly target: InvocationTarget; readonly controller: AbortController; phase: "running" | "completed" | "failed" | "cancelled" | "unknown"; error?: string; native?: ExecuteRequest }
@@ -62,6 +63,7 @@ class Broker {
 	readonly #closedPanels = new Map<string, number>();
 	readonly #contexts = new Map<string, Context>();
 	readonly #calls = new Map<string, Call>();
+	readonly #activity = new BrokerActivity();
 	readonly #disposals = new Map<string, Set<string>>();
 	readonly #uploads: UploadStore;
 	readonly #resources = new ClientResources((request, options) => this.#execute(request, options));
@@ -311,7 +313,7 @@ class Broker {
 			data.device = input.device; this.#clients.set(input.device.id, socket);
 			try {
 				const pending = this.#disposals.get(input.device.id);
-				if (pending) for (const contextId of pending) { await data.peer!.request("context.close", { contextId }, { signal: context.signal, timeoutMs: 15000 }); pending.delete(contextId); }
+				if (pending) for (const contextId of pending) { await this.#activity.request("disposal", data.peer!, { contextId }, { signal: context.signal, timeoutMs: 15000 }); pending.delete(contextId); }
 				context.signal.throwIfAborted();
 				if (this.#closed) throw new BridgeError("BRIDGE_CLOSED", "The broker stopped while client disposal was pending");
 			} catch (error) {
@@ -356,7 +358,9 @@ class Broker {
 		}
 		if (method === "upload.finish") {
 			const input = UploadFinishSchema.parse(body); this.#uploadOwner(clientId, input.id);
-			const result = await this.#uploads.finish(clientId, input.id, input.sha256); this.#uploadOwner(clientId, input.id); return { files: result.files };
+			const result = await this.#uploads.finish(clientId, input.id, input.sha256);
+			this.#uploadOwner(clientId, input.id).awaitingAttachment ??= true;
+			return { files: result.files };
 		}
 		if (method === "upload.cancel") {
 			const id = IdSchema.parse(body).id;
@@ -392,6 +396,7 @@ class Broker {
 		const expiresAt = Date.now() + 60000;
 		const intent: Intent = { id, clientId, input, destinationId, sessionId: draft.sessionId, draftToken: draft.draftToken, expiresAt, phase: "pending" };
 		this.#intents.set(id, intent);
+		if (input.kind === "attach") this.#uploadOwner(clientId, input.transferId).awaitingAttachment = false;
 		const socket = this.#drafts.get(destinationId)!;
 		void this.#send(socket, { kind: "intent", intent: { id, destinationId, sessionId: draft.sessionId, draftToken: draft.draftToken } }).catch(() => {
 			this.#finishIntent(intent, "The native draft channel disconnected before delivery; no action was replayed"); socket.close(1011, "Draft delivery interrupted");
@@ -437,6 +442,7 @@ class Broker {
 
 	async #handleAdmin(request: AdminRequest, signal: AbortSignal): Promise<AdminReply> {
 		if (this.#closed) throw new BridgeError("BRIDGE_CLOSED", "The broker is shutting down.");
+		if (request.op === "activity") return { ...this.#activity.snapshot(this.#instance, this.#uploads.inFlight, this.#intents.values(), this.#uploadOwners.values()), pathProof: this.#proofKey !== undefined };
 		if (request.op === "sessions" || request.op === "list" || request.op === "status" || request.op === "set") {
 			return handleAdminBinding(request, () => this.#liveRegistrations(), this.#instance, this.#bindings, sessionId => this.#broadcast(sessionId));
 		}
@@ -464,7 +470,7 @@ class Broker {
 			params: request.params,
 		};
 		try {
-			const raw = await socket.data.peer.request("execute", executeRequest, {
+			const raw = await this.#activity.request("direct", socket.data.peer, executeRequest, {
 				signal,
 				...(request.timeoutMs !== undefined && request.timeoutMs > 0 ? { timeoutMs: request.timeoutMs } : {}),
 			});
@@ -485,7 +491,7 @@ class Broker {
 		const socket = this.#clients.get(clientId);
 		if (socket?.data.role === "client" && socket.data.ready && socket.data.peer) {
 			try {
-				await socket.data.peer.request("context.close", { contextId }, { signal, timeoutMs: 15_000 });
+				await this.#activity.request("disposal", socket.data.peer, { contextId }, { signal, timeoutMs: 15_000 });
 				pending.delete(contextId);
 			} catch (error) {
 				if (error instanceof BridgeError) {
@@ -503,7 +509,7 @@ class Broker {
 		if (socket?.data.role !== "client" || !socket.data.ready || !socket.data.peer) throw new BridgeError("CLIENT_OFFLINE", "The captured client is offline; execution was not redirected");
 		const call = this.#calls.get(request.target.requestId);
 		if (call) call.native = { target: request.target, tool: request.tool, params: typeof request.params.path === "string" ? { path: request.params.path } : {} };
-		return ToolResultSchema.parse(await socket.data.peer.request("execute", request, { signal: options.signal, onUpdate: value => options.onUpdate?.(ToolResultSchema.parse(value)) }));
+		return ToolResultSchema.parse(await this.#activity.request("session", socket.data.peer, request, { signal: options.signal, onUpdate: value => options.onUpdate?.(ToolResultSchema.parse(value)) }));
 	}
 
 	// Lifecycle operations retain their issued owner, including after removal.
@@ -564,7 +570,7 @@ class Broker {
 				pending.add(contextId);
 				const socket = this.#clients.get(clientId);
 				if (socket?.data.role === "client" && socket.data.ready && socket.data.peer) {
-					try { await socket.data.peer.request("context.close", { contextId }, { timeoutMs: 15000 }); pending.delete(contextId); }
+					try { await this.#activity.request("disposal", socket.data.peer, { contextId }, { timeoutMs: 15000 }); pending.delete(contextId); }
 					catch (error) { errors.push(error); }
 				}
 			}

@@ -12,6 +12,7 @@ export const MAX_ADMIN_EXEC_TIMEOUT_MS = 3_600_000;
 
 // Private AF_UNIX ABI, not an extension to the protocol-3 TCP/relay API.
 export const AdminRequestSchema = z.discriminatedUnion("op", [
+	z.object({ op: z.literal("activity") }).strict(),
 	z.object({ op: z.literal("sessions") }).strict(),
 	z.object({ op: z.literal("list") }).strict(),
 	z.object({ op: z.literal("status"), target: selector }).strict(),
@@ -43,10 +44,15 @@ const snapshot = session.extend({ lease: z.uuid(), serverInstance: z.uuid(), bin
 	.refine(value => value.binding.sessionId === value.sessionId, "Binding belongs to a different session");
 export type BindingAdminReply = { op: "sessions"; sessions: readonly AdminSession[] } | { op: "list"; devices: readonly DeviceStatus[] }
 	| { op: "status" | "set"; snapshot: AdminSnapshot };
+const count = z.number().int().nonnegative();
+const activity = z.object({ op: z.literal("activity"), serverInstance: z.uuid(), pathProof: z.boolean(), session: count, direct: count, disposal: count,
+	uploads: count, awaitingAttachment: count, pending: count, claimed: count, inFlight: count, rpcStarted: count, rpcPeak: count, rpcUncertain: count }).strict();
 export type AdminReply = BindingAdminReply
+	| z.infer<typeof activity>
 	| { op: "client.execute"; device: DeviceDescriptor; result: ToolResult }
 	| { op: "client.context.close"; ok: true };
 export const AdminReplySchema: z.ZodType<AdminReply> = z.discriminatedUnion("op", [
+	activity,
 	z.object({ op: z.literal("sessions"), sessions: z.array(session) }).strict(),
 	z.object({ op: z.literal("list"), devices: devices.refine(rows => rows.every(device => device.online)) }).strict(),
 	z.object({ op: z.enum(["status", "set"]), snapshot }).strict(),

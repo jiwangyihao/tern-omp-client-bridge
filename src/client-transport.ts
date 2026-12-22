@@ -3,10 +3,11 @@ import { spawn } from "node:child_process";
 import type { Endpoint } from "./config.ts";
 import { validateClientPathConnection, sshPath } from "./client-paths.ts";
 import { BridgeError, PROTOCOL_VERSION } from "./protocol.ts";
+import { TailnetIPv4Schema } from "./schemas.ts";
 import { JsonLineDecoder, TRANSPORT_SILENCE_TIMEOUT_MS, TransportPingSchema, type WireFrame } from "./wire.ts";
 
 export type ClientConnection =
-	| { kind: "ssh"; host: string; remoteCommand: string; sshExecutable?: string; dedicatedKey?: { identityFile: string; knownHosts: string; port: number }; readonly candidate?: { readonly id: string; readonly ipv4: string; readonly port: number; readonly knownHostsFile: string; readonly hostKeyAlias: string } }
+	| { kind: "ssh"; host: string; remoteCommand: string; sshExecutable?: string; dedicatedKey?: { identityFile: string; knownHosts: string; port: number; preferredIp?: string }; readonly candidate?: { readonly id: string; readonly ipv4: string; readonly port: number; readonly knownHostsFile: string; readonly hostKeyAlias: string } }
 	| { kind: "loopback"; endpoint: Endpoint };
 export interface ClientTransport {
 	send(frame: WireFrame): Promise<void>;
@@ -96,6 +97,12 @@ export function openClientTransport(connection: ClientConnection, receive: (fram
 		if (!connection.host || connection.host.startsWith("-") || /[\s\x00-\x1f]/.test(connection.host) || !connection.remoteCommand || connection.remoteCommand.includes("\0")) throw new BridgeError("INVALID_SSH", "Provide an SSH alias and a remote relay command");
 		const args = ["-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes"];
 		const key = connection.dedicatedKey;
+		const preferred = key?.preferredIp;
+		if (preferred !== undefined) {
+			if (connection.candidate || !TailnetIPv4Schema.safeParse(preferred).success) throw new BridgeError("INVALID_SSH", "Invalid standalone route");
+			const original = connection.host.split("@").at(-1)!;
+			args.push("-v", "-o", `HostName=${preferred}`, "-o", `HostKeyAlias=${key!.port === 22 ? original : `[${original}]:${key!.port}`}`, "-o", "CheckHostIP=no");
+		}
 		if (key) {
 			// Do not inherit a control socket, agent, login key or host trust from another profile.
 			args.push("-F", "none", "-S", "none", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "CertificateFile=none",
@@ -103,16 +110,18 @@ export function openClientTransport(connection: ClientConnection, receive: (fram
 				"-o", "GlobalKnownHostsFile=none", "-o", "UserKnownHostsFile=" + sshPath(key.knownHosts),
 				"-o", "IdentityFile=" + sshPath(key.identityFile), "-o", "ConnectTimeout=10", "-p", String(key.port));
 		}
-		const child = spawn(connection.sshExecutable ?? "ssh", [...args, ...candidateSshOptions(connection), connection.host, connection.remoteCommand], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...(connection.candidate ? { env: { ...process.env, LC_ALL: "C", LANG: "C" } } : {}) });
+		const child = spawn(connection.sshExecutable ?? "ssh", [...args, ...candidateSshOptions(connection), connection.host, connection.remoteCommand], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...(connection.candidate || preferred ? { env: { ...process.env, LC_ALL: "C", LANG: "C" } } : {}) });
 		const exited = Promise.withResolvers<void>();
 		let stderrBytes = 0;
 		let hostKeyFailure = false;
 		let diagnosticTail = "";
 		const decoder = new JsonLineDecoder(receiveFrame, MAX_BYTES);
-		child.stdout.on("data", (chunk: Buffer) => { try { decoder.push(chunk); } catch (error) { fail(error); } });
+		let received = false;
+		child.stdout.on("data", (chunk: Buffer) => { received = true; try { decoder.push(chunk); } catch (error) { fail(error); } });
 		// Inspect a bounded private tail for candidate trust failure; never publish SSH diagnostics.
 		child.stderr.on("data", (chunk: Buffer) => {
 			stderrBytes = Math.min(MAX_BYTES, stderrBytes + chunk.byteLength);
+			if (preferred && stderrBytes <= 65536) diagnosticTail += chunk.toString("utf8");
 			if (connection.candidate && !hostKeyFailure) {
 				for (let offset = 0; offset < chunk.byteLength && !hostKeyFailure; offset += 1024) {
 					diagnosticTail += chunk.toString("utf8", offset, Math.min(chunk.byteLength, offset + 1024));
@@ -130,6 +139,15 @@ export function openClientTransport(connection: ClientConnection, receive: (fram
 			exited.resolve();
 			try { decoder.end(); } catch (error) { fail(error); return; }
 			if (hostKeyFailure) { fail(new BridgeError("HOST_UNPROVEN", "The candidate SSH host key could not be verified; the path is quarantined pending owner review")); return; }
+			// Only a local TCP failure before the first peer banner permits the original route.
+			if (preferred && !received && code === 255 && stderrBytes <= 65536 && !diagnosticTail.includes("Connection established.")
+				&& !HOST_KEY_FAILURE.test(diagnosticTail) && !diagnosticTail.includes("Permission denied")
+				&& diagnosticTail.split(/\r?\n/).some(line => {
+					const prefix = `ssh: connect to host ${preferred} port ${key!.port}: `;
+					return line.startsWith(prefix) && /^(Connection refused|Connection timed out|Operation timed out|No route to host|Network is unreachable|Host is down)$/.test(line.slice(prefix.length));
+				})) {
+				fail(new BridgeError("PREFERRED_UNREACHABLE", "Preferred SSH address is unreachable")); return;
+			}
 			fail(new BridgeError("CONNECTION_LOST", `SSH relay closed (exit ${code ?? "none"}, signal ${signal ?? "none"}, stderr ${stderrBytes} bytes); no operations were replayed`));
 		});
 		write = line => {

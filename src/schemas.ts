@@ -3,6 +3,7 @@ import { z } from "zod";
 import { MAX_BOUND_CLIENTS, SERVER_ADMIN_ACTOR } from "./protocol.ts";
 
 export const IdentifierSchema = z.string().min(1).max(256);
+export const TailnetIPv4Schema = z.ipv4().refine(ip => /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip));
 export const ClientIdSchema = IdentifierSchema.regex(/^[A-Za-z0-9_-]+$/);
 export const ClientIdsSchema = z.array(ClientIdSchema).max(MAX_BOUND_CLIENTS).refine(ids => new Set(ids).size === ids.length, "Duplicate client IDs");
 /** Host-native Tern pane ID: preserve the decimal spelling without JS-number rounding. */

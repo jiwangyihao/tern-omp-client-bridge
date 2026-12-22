@@ -1,12 +1,12 @@
 # 安装指南
 
-本文面向安装或升级到 `v0.6.11` 的**插件**用户。只需要独立客户端时，请改用 [PUBLIC / CONNECT 安装与授权](../README.md#standalone-client)，无需安装插件。首次安装插件先下载并校验发行包，通过 Tern 原生安装器安装本机插件，再在 **OMP → Start / repair Bridge** 中授权初始化。已经初始化的安装在插件重载后自动维护本机客户端，不需要每次重新运行完整 Setup。此路径不需要全局安装 Bun，也不依赖已发布的 npm 全局包。
+本文面向安装或升级到 `v0.6.12` 的**插件**用户。只需要独立客户端时，请改用 [PUBLIC / CONNECT 安装与授权](../README.md#standalone-client)，无需安装插件。首次安装插件先下载并校验发行包，通过 Tern 原生安装器安装本机插件，再在 **OMP → Start / repair Bridge** 中授权初始化。已经初始化的安装在插件重载后自动维护本机客户端，不需要每次重新运行完整 Setup。此路径不需要全局安装 Bun，也不依赖已发布的 npm 全局包。
 
 从 `v0.6.6` 升级时，在运行 OMP 的主机安装 `v0.6.7` 扩展并新建会话，即可使用严格工具 schema 网关的空路由字段。此修复沿用协议 3，现有 broker 和独立执行器可继续服务。
 
 `v0.6.6` 在 `v0.6.5` [Linux 服务端管理员 CLI](usage.md#bind-directly-on-the-linux-agent-host) 的同一 `0600` 私有 `admin.sock` 上新增[直接客户端控制](usage.md#control-online-clients-directly-on-the-linux-agent-host)（`client list|exec|push|pull`），无需 OMP 会话、会话绑定或 Tern 窗口即可对在线已配对 Client 执行命令或进行端到端 SHA-256 校验的文件传输。沿用协议 3，与已在线的 `v0.6.5` 客户端完全兼容（客户端无需升级），保留 OMP `18.10.4`、`19.2.1` 和 `19.3.0` 兼容。[客户端 CLI](usage.md#bind-from-the-tern-command-line) 仍以配对设备身份操作。**启用新版服务端管理必须更换旧 broker 进程，设备重连不会恢复会话授权**；先按[升级与回退](#升级与回退)留底并安排维护窗口。
 
-更新服务端扩展时，从长期保留、已校验且已安装冻结依赖的 `v0.6.11` 包根目录执行 `bun src/cli.ts install-omp --target "$agent_dir" --state-dir "$bridge_state_dir"`。两个变量须为现有目录，PATH 上的 `omp` 须为目标宿主。安装器先核验候选入口，再原子替换。对由 `install-tern` 管理的服务端插件，再从同一包运行 `bun src/cli.ts install-tern` 和 `tern plugin reload omp-client-bridge`。保留旧包和入口备份以便回退。
+更新服务端扩展时，从长期保留、已校验且已安装冻结依赖的 `v0.6.12` 包根目录执行 `bun src/cli.ts install-omp --target "$agent_dir" --state-dir "$bridge_state_dir"`。两个变量须为现有目录，PATH 上的 `omp` 须为目标宿主。安装器先核验候选入口，再原子替换。对由 `install-tern` 管理的服务端插件，再从同一包运行 `bun src/cli.ts install-tern` 和 `tern plugin reload omp-client-bridge`。保留旧包和入口备份以便回退。
 
 > **注意（Beta.3 新增 UI 与依赖调整）**：本版本已经重构了原生界面与路由机制，包括支持原生的 `exact-pane` 画中画（PiP）浮动与焦点夺取（使用终端 cell 单位提示尺寸，由原生框架约束）、使用原生控件（输入、下拉框、状态指示器等）重写 Setup/Bridge 界面并移除了 Bridge 的 CSS（Setup 仅保留根节点边距样式及地址溢出换行）。同时，完全废弃了 `--tern-pane-socket` 路由方式，在升级合并安装时会自动移除旧有 socket 字段配置（但保留 `ternExecutable` 及自定义 `controlFile`）。新的原生 UI 功能要求 Tern 版本 `>=0.9.9`。
 
@@ -48,12 +48,12 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no -o StrictHostKeyChecking=yes bridge-a
 
 ## 2. 下载并校验发行包
 
-打开 [`v0.6.11` 发行页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.11)，在 **Assets** 中选择对应附件，并下载同页的 `SHA256SUMS`。
+打开 [`v0.6.12` 发行页](https://github.com/jiwangyihao/tern-omp-client-bridge/releases/tag/v0.6.12)，在 **Assets** 中选择对应附件，并下载同页的 `SHA256SUMS`。
 
 | 建议使用环境 | 附件 |
 | --- | --- |
-| macOS / Linux | `tern-omp-client-bridge-v0.6.11.tar.gz` |
-| Windows PowerShell | `tern-omp-client-bridge-v0.6.11.zip` |
+| macOS / Linux | `tern-omp-client-bridge-v0.6.12.tar.gz` |
+| Windows PowerShell | `tern-omp-client-bridge-v0.6.12.zip` |
 
 两种压缩包包含相同的源码保留型包结构，没有捆绑 `node_modules`、凭据或原生可执行文件。本指南使用上述发行附件，不使用 GitHub 自动生成的 **Source code** 压缩包。校验和用于核对下载内容，不能替代对发行来源的信任。
 
@@ -62,7 +62,7 @@ ssh -T -o BatchMode=yes -o ForwardAgent=no -o StrictHostKeyChecking=yes bridge-a
 在一个新的下载目录中执行，避免覆盖已有的解压目录。
 
 ```sh
-version=v0.6.11
+version=v0.6.12
 package="tern-omp-client-bridge-$version"
 archive="$package.tar.gz"
 base="https://github.com/jiwangyihao/tern-omp-client-bridge/releases/download/$version"
@@ -97,7 +97,7 @@ tern plugin install "$(pwd)/$package"
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$Version = 'v0.6.11'
+$Version = 'v0.6.12'
 $Package = "tern-omp-client-bridge-$Version"
 $Archive = "$Package.zip"
 $Base = "https://github.com/jiwangyihao/tern-omp-client-bridge/releases/download/$Version"
@@ -119,11 +119,11 @@ tern plugin install $PackageRoot
 
 ### 确认包根目录与已有安装
 
-解压后应只有一个顶层目录 `tern-omp-client-bridge-v0.6.11`。传给 `tern plugin install` 的必须是这个目录的绝对路径，根目录内应有 `plugin.toml`、`package.json`、`bun.lock`、`tsconfig.json`、`README.md`、`LICENSE`，以及 `src/`、`scripts/`、`tern/`、`docs/`。不要只安装其中的 `tern/`，也不要向安装器传入压缩文件路径。
+解压后应只有一个顶层目录 `tern-omp-client-bridge-v0.6.12`。传给 `tern plugin install` 的必须是这个目录的绝对路径，根目录内应有 `plugin.toml`、`package.json`、`bun.lock`、`tsconfig.json`、`README.md`、`LICENSE`，以及 `src/`、`scripts/`、`tern/`、`docs/`。不要只安装其中的 `tern/`，也不要向安装器传入压缩文件路径。
 
 原生 `tern plugin install` 会复制插件并重载插件列表。从未初始化的安装仍需首次授权；已有有效授权或可验证旧安装的窗口会自动准备本机运行包、恢复或更新客户端，不会因此重装远端或重启共享 broker。
 
-- **已有安装副本**时，先确认 `tern plugin dir` 和 `tern plugin list` 指向预期 profile，再给原安装命令追加 `--force`。例如 `tern plugin install "/absolute/path/to/tern-omp-client-bridge-v0.6.11" --force`。
+- **已有安装副本**时，先确认 `tern plugin dir` 和 `tern plugin list` 指向预期 profile，再给原安装命令追加 `--force`。例如 `tern plugin install "/absolute/path/to/tern-omp-client-bridge-v0.6.12" --force`。
 - **已有 linked package** 时，`--force` 不会覆盖链接。若确定切换为发行包副本，先执行 `tern plugin unlink omp-client-bridge`，再安装解压目录；保留原链接指向的源码目录。不要直接删除 `.path` 文件或对未知目录递归删除。
 - 多 profile 或隔离配置必须与实际使用的 Tern daemon 一致。新 profile 需要单独完成正常登录与首次设置，不能复制其他 profile 的凭据。
 
@@ -202,6 +202,26 @@ bun src/cli.ts setup \
 ## 7. 升级、回退与安全移除
 
 ### 升级与回退
+
+**只切受管客户端（协议不变）**：先暂停插件自动维护和新派单，确认旧客户端独占的 SSH relay 可以短暂重连，业务隧道、代理连接和常驻作业不依附该进程；不能证明独立就停止。跟原任务所有者确认在途请求、传输、保留的 Eval 和后台句柄已经自然释放。不要取消未知任务或发送进程信号。保留原插件、运行包、授权和 broker；不要运行完整 Setup。旧版维护器不识别新版切换记录，恢复自动维护前必须让插件与已验收版本一致。
+
+macOS 桌面能力须成对升级。用同一源码和目标机同一 Bun 生成客户端包和签名宿主（`bun run build:macos`）；客户端包只含源码，不会交付或安装 `Bridge.app`。先暂存客户端，关闭桌面会话后在获批窗口用 `bun macos/build.ts --upgrade` 核验并交换宿主，保留输出的旧包路径，再执行下方 `check`。签名正确但 worker 或 Bun 摘要不同也必须停止。客户端回退不会自动回退宿主，恢复桌面前还需核验并换回配套的旧宿主。不要复制授权文件；新安装需重新同意。真实 Eval 只验证运行时，不证明桌面权限或输入送达。
+
+在最终集成树用 `bun run build`，用 `bun -e 'import {inspectSetupPackage} from "./src/setup-payload.ts"; console.log((await inspectSetupPackage("dist")).digest)'` 记录完整摘要。将 `dist/` 内容整体归档，另行核对归档 SHA-256。下面的 `BUN` 是原授权绝对路径，`SOURCE` 是经核对的解包目录，`DATA` 是原插件数据目录。`FROM` 必须是已认证实载进程的完整包摘要，不是 `current.json`。`DEVICE` 为原绑定设备 ID。
+
+```sh
+"$BUN" "$SOURCE/scripts/build.ts" stage-client "$SOURCE" "$DATA" "$TO"
+# 只接受 client-staged 回执；不改 current，不启动服务。
+CLI="$DATA/installation/packages/$TO/scripts/cutover-client.ts"
+"$BUN" "$CLI" check "$DATA" "$TO" "$PID" "$FROM" "$DEVICE"
+# 从客户端之外的独立维护终端执行，不占用旧端 Eval。busy（退出 3）仍给出候选包核验结果；原属主正常结束上下文后重新 check。
+# 仅 eligible 且 macOS 签名、全部 runtime.json 项和真实 Eval 通过后，在已批准窗口执行：
+"$BUN" "$CLI" apply "$DATA" "$TO" "$PID" "$FROM" "$DEVICE"
+# 回退使用 applied 回执的新 PID；原包只恢复原有能力。
+"$BUN" "$CLI" rollback "$DATA" "$TO" "$NEW_PID" "$TO" "$DEVICE"
+```
+
+`applied` 要求新进程真实 Eval 取证、原设备在同一 broker 上签名注册；再从原绑定做只读 Eval 并复核业务连接，不能将它当作桌面输入验收。`apply` 退出 2 且 `restored` 表示已恢复而非升级成功。中断且无活进程时用相同 `apply` 参数改为 `recover`；活进程未证实、缺少生命周期、忙碌、授权或签封不符均停止，不重放。`client-cutover.json` 固定已验收版本，未完成时阻止新版自动维护替换；下次换版仍走审核流程。
 
 多 Client 功能使用 **协议 3**，与已发布的单设备 Broker 不可混用。先安排维护窗口，完成或妥善处理在途调用，再用同一版源码/发行包更新共享 Broker、远端 OMP 扩展、Tern 插件及参与的 Client 服务。只更新一台机器不会开启该功能。协议不匹配时不得删去 `clientId` 重试；应完成升级。Broker 重启后新绑定从空名单开始，保留设备身份不等于自动恢复会话授权。
 

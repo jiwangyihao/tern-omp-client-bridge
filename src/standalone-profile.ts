@@ -5,10 +5,10 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { loadClientIdentity, protectPrivatePath, writePrivateJson, type ClientIdentity } from "./config.ts";
+import { loadClientIdentity, protectPrivatePath, readEndpoint, writePrivateJson, type ClientIdentity } from "./config.ts";
 import { BridgeError } from "./protocol.ts";
-import { DeviceDescriptorSchema } from "./schemas.ts";
-import { acquireSetupLock, readOptionalJson } from "./setup-state.ts";
+import { DeviceDescriptorSchema, TailnetIPv4Schema } from "./schemas.ts";
+import { acquireSetupLock, processExists, readOptionalJson } from "./setup-state.ts";
 
 const run = promisify(execFile);
 const Profile = z.object({
@@ -79,11 +79,52 @@ export interface StandaloneDevice {
 	release(): Promise<void>;
 }
 
+const savedPath = z.string().max(32768).refine(file => path.isAbsolute(file) && file.trim() === file && localPath(file) === file);
+const legacyProfile = z.object({
+	schema: z.literal(1), host: z.string(), port: z.number().int().min(1).max(65535),
+	knownHosts: savedPath, identityFile: savedPath, sshPublicKey: Profile.shape.sshPublicKey,
+	deviceId: z.string().regex(/^client_[a-f0-9]{32}$/), name: DeviceDescriptorSchema.shape.name,
+	preferredIp: TailnetIPv4Schema.optional(),
+}).strict();
+
+/** Share the original task's lock. Never publish a second device or rewrite the saved route. */
+export async function openLegacyDevice(stateDir: string) {
+	await checkPrivate(stateDir, true);
+	const file = path.join(stateDir, "standalone-profile.json");
+	await checkPrivate(file, false);
+	const release = await acquireSetupLock(path.join(stateDir, "connect.lock"));
+	try {
+		const entries = await readdir(stateDir);
+		if (entries.some(entry => /^(device|device\.lock|paths|\.standalone-init\.lock)$/i.test(entry))) throw conflict();
+		if (entries.some(entry => entry.toLowerCase() === "client.json")) {
+			const endpoint = path.join(stateDir, "client.json");
+			await checkPrivate(endpoint, false);
+			const { pid } = await readEndpoint(endpoint);
+			if (!pid || processExists(pid)) throw conflict();
+		}
+		await checkPrivate(path.join(stateDir, "identity.json"), false);
+		const parsed = legacyProfile.safeParse(await readOptionalJson(file));
+		if (!parsed.success) throw conflict();
+		const profile = parsed.data;
+		for (const credential of [profile.identityFile, profile.knownHosts]) {
+			if (/^(client\.json|connect\.lock|identity\.json|standalone-profile\.json)$/i.test(path.relative(stateDir, credential))) throw conflict();
+		}
+		if (profile.identityFile === profile.knownHosts) throw conflict();
+		await checkPrivate(profile.identityFile, false);
+		const identity = await loadClientIdentity(stateDir, { expectedDeviceId: profile.deviceId });
+		if (identity.device.name !== profile.name || identity.device.platform !== process.platform || identity.device.arch !== process.arch
+			|| await publicKey(profile.identityFile) !== profile.sshPublicKey) throw conflict();
+		await verifyHost(profile.host, profile.port, profile.knownHosts);
+		return { ...profile, identity, release };
+	} catch (error) { await release(); throw error; }
+}
+
 export async function openDevice(stateDir: string, initialize: boolean, name?: string): Promise<StandaloneDevice> {
 	if (initialize) await mkdir(stateDir, { recursive: true, mode: 0o700 });
 	await checkPrivate(stateDir, true);
 	const directory = path.join(stateDir, "device");
 	const entries = await readdir(stateDir);
+	if (entries.some(entry => /^(standalone-profile\.json|identity\.json)$/i.test(entry))) throw conflict();
 	if (!entries.includes("device") && (!initialize || entries.length)) throw conflict();
 	const release = await acquireSetupLock(path.join(stateDir, "device.lock"));
 	try {

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, expect, test } from "bun:test";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { z } from "zod";
 import { startClientService, type ClientServiceOptions } from "../../src/client.ts";
+import { approveClientPaths, ClientPathAclAccess } from "../../src/client-paths.ts";
 import { authorized, loadClientIdentity, readEndpoint, verifyIdentity, writePrivateJson, type Endpoint } from "../../src/config.ts";
 import { BridgeError, type DeviceDescriptor, type ExecuteRequest, type ToolResult } from "../../src/protocol.ts";
 import { DeviceDescriptorSchema, IdentifierSchema, LocalUiStateSchema as UiStateSchema, ToolResultSchema, TransferStatusSchema as TransferSchema, UiIntentReceiptSchema as ReceiptSchema, UiIntentSchema } from "../../src/schemas.ts";
@@ -201,6 +202,104 @@ test("managed client updates require authenticated ownership and preserve retain
 	await stopped.promise;
 	await expect(fetch(f.client.endpoint.url + "/v1/state", { headers: { authorization: `Bearer ${f.client.endpoint.token}` } })).rejects.toThrow();
 }, 60000);
+
+test("managed shutdown waits for path selection until the checked grant settles", async () => {
+	const root = await mkdtemp(join(tmpdir(), "client-drain-paths-"));
+	cleanup.push(() => rm(root, { recursive: true, force: true }));
+	const stateDir = join(root, "client");
+	const identity = await loadClientIdentity(stateDir, { name: "Path owner" });
+	const owner = { instance: crypto.randomUUID(), packageDigest: "f".repeat(64) };
+	const host = "approved-original", remoteCommand = "'/fixture/bun' '/fixture/package/src/cli.ts' relay --state-dir '/fixture/broker'";
+	const grant = join(root, "client-resume.json"), controlFile = join(stateDir, "client.json");
+	await writePrivateJson(grant, { schema: 1, kind: "client-resume", host, remoteCommand, stateDir, controlFile,
+		packageRoot: join(root, "package"), runtime: process.execPath, deviceId: identity.device.id, packageDigest: owner.packageDigest });
+	const hostKey = Buffer.from(generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!, "base64url");
+	await approveClientPaths(root, {
+		brokerPublicKey: generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString(),
+		sshHostKey: `ssh-ed25519 ${Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), hostKey]).toString("base64")}`,
+		paths: [{ id: "local", ipv4: "127.0.0.1", port: 2222, group: "isolated", priority: 0 }],
+	});
+	const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+	const verify = ClientPathAclAccess.prototype.verify;
+	// Delay only this grant, after the real ACL batch but before snapshot revalidation.
+	ClientPathAclAccess.prototype.verify = async function (files, fingerprint, ancestors) {
+		await verify.call(this, files, fingerprint, ancestors);
+		if (files.includes(grant)) { entered.resolve(); await release.promise; }
+	};
+	let shutdowns = 0;
+	const starting = startClientService({ identity, stateDir, serverName: "Path fixture", pathPluginData: root,
+		connection: { kind: "ssh", host, remoteCommand, sshExecutable: join(root, "must-not-launch") },
+		lifecycle: { ...owner, onShutdown: () => { shutdowns++; } } });
+	cleanup.push(async () => { await (await starting).close(); });
+	try {
+		await Promise.race([entered.promise, starting.then(() => { throw new Error("Path selection skipped grant validation"); })]);
+		const endpoint = await readEndpoint(controlFile);
+		const busy = await fetch(endpoint.url + "/v1/lifecycle/shutdown", { method: "POST", body: JSON.stringify(owner),
+			headers: { authorization: `Bearer ${endpoint.token}`, "content-type": "application/json" } });
+		expect(busy.status).toBe(409);
+		expect(await busy.json()).toMatchObject({ code: "CLIENT_UPDATE_BUSY" });
+		expect(shutdowns).toBe(0);
+		await rm(grant);
+	} finally {
+		ClientPathAclAccess.prototype.verify = verify;
+		release.resolve();
+	}
+	const { endpoint } = await starting;
+	const headers = { authorization: `Bearer ${endpoint.token}` };
+	expect(await (await fetch(endpoint.url + "/v1/paths", { headers })).json()).toMatchObject({ lastError: "CLIENT_PATHS_INVALID" });
+	expect(await (await fetch(endpoint.url + "/v1/lifecycle", { headers })).json()).toMatchObject({ busy: false, draining: false });
+}, 30000);
+
+test("managed shutdown retains a replacement Eval context created during disposal", async () => {
+	const owner = { instance: crypto.randomUUID(), packageDigest: "c".repeat(64) };
+	let shutdowns = 0;
+	const f = await fixture({ lifecycle: { ...owner, onShutdown: () => { shutdowns++; } } });
+	const evaluate = (code: string) => f.peer.request("execute", f.invocation("eval", { language: "js", code }));
+	await evaluate("globalThis.generation = 1");
+	// Ordered frames, deliberately no wait for the old worker's close receipt.
+	await Promise.all([f.peer.request("context.close", { contextId: "native-context" }), evaluate("globalThis.generation = 2")]);
+	expect((await f.api("/v1/lifecycle/shutdown", owner)).value).toMatchObject({ code: "CLIENT_UPDATE_BUSY" });
+	expect(shutdowns).toBe(0);
+	expect(text(ToolResultSchema.parse(await evaluate("print(globalThis.generation)")))).toContain("2");
+	await f.peer.request("context.close", { contextId: "native-context" });
+	expect((await f.api("/v1/lifecycle")).value).toMatchObject({ busy: false });
+}, 60000);
+
+test("managed shutdown waits for native reads even after the clipboard caller disconnects", async () => {
+	const owner = { instance: crypto.randomUUID(), packageDigest: "d".repeat(64) };
+	const entered = Promise.withResolvers<void>();
+	const reading = Promise.withResolvers<string>();
+	let shutdowns = 0;
+	const f = await fixture({ lifecycle: { ...owner, onShutdown: () => { shutdowns++; } }, readClipboardText: () => { entered.resolve(); return reading.promise; } });
+	const capture = f.api("/v1/captures/clipboard", { kind: "clipboard" });
+	await entered.promise;
+	try {
+		expect((await f.api("/v1/lifecycle/shutdown", owner)).response.status).toBe(409);
+		await f.reconnect();
+		expect((await capture).response.ok).toBe(false);
+		expect((await f.api("/v1/lifecycle/shutdown", owner)).value).toMatchObject({ code: "CLIENT_UPDATE_BUSY" });
+		expect(shutdowns).toBe(0);
+	} finally { reading.resolve("discard this late read"); }
+	expect((await f.api("/v1/lifecycle")).value).toMatchObject({ busy: false, draining: false });
+}, 30000);
+
+test("managed drain waits for admitted intents and rejects new local and broker work after acceptance", async () => {
+	const owner = { instance: crypto.randomUUID(), packageDigest: "e".repeat(64) };
+	let shutdowns = 0;
+	const f = await fixture({ lifecycle: { ...owner, onShutdown: () => { shutdowns++; } } });
+	const input = { kind: "resolve", viewId: "managed-view", destinationId: "managed-destination" };
+	const receipt = ReceiptSchema.parse((await f.api("/v1/intents", input)).value);
+	expect((await f.api("/v1/lifecycle/shutdown", owner)).value).toMatchObject({ code: "CLIENT_UPDATE_BUSY" });
+	expect(shutdowns).toBe(0);
+	f.peer.notify("intent.finished", { id: receipt.id, viewId: input.viewId, kind: input.kind });
+	await f.peer.request("context.close", { contextId: "finish-barrier" });
+	expect((await f.api("/v1/lifecycle/shutdown", owner)).value).toMatchObject({ accepted: true });
+	expect((await f.api("/v1/lifecycle")).value).toMatchObject({ draining: true });
+	expect((await f.api("/v1/intents", input)).value).toMatchObject({ code: "CLIENT_UPDATING" });
+	expect((await f.api("/v1/lifecycle/shutdown", owner)).value).toMatchObject({ code: "CLIENT_UPDATING" });
+	await expect(f.peer.request("execute", f.invocation("eval", { language: "js", code: "print(1)" }))).rejects.toMatchObject({ code: "CLIENT_UPDATING" });
+	expect(shutdowns).toBe(1);
+});
 
 test("managed client updates wait for unclaimed human captures", async () => {
 	const instance = crypto.randomUUID();

@@ -414,6 +414,39 @@ test("dependency-free preparer stages once, preserves argv, and reuses dependenc
 	expect(await readdir(path.join(data, "installation", "packages"))).toHaveLength(2);
 	expect(await readdir(path.join(data, "installation", "dependencies"))).toHaveLength(1);
 	expect(await readdir(source)).not.toContain("node_modules");
+
+	const current = path.join(data, "installation", "current.json");
+	const previous = await readFile(current, "utf8");
+	const controlFile = path.join(data, "client.json");
+	const deviceId = "client_" + "a".repeat(32);
+	await writeFile(path.join(data, "config.json"), JSON.stringify({ controlFile }));
+	await writeFile(path.join(data, "identity.json"), JSON.stringify({ device: { id: deviceId } }));
+	await writeFile(path.join(data, "client-resume.json"), JSON.stringify({ schema: 1, kind: "client-resume", controlFile, deviceId }));
+	await writeFile(path.join(source, "src/cli.ts"), 'if (process.argv[2] !== "resume-client") process.exit(1); console.log(process.env.FIXTURE_RECEIPT);\n');
+	const hash = createHash("sha256");
+	for (const file of await packageFiles(source)) hash.update(file).update("\0").update(await readFile(path.join(source, file))).update("\0");
+	const packageDigest = hash.digest("hex");
+	const packageRoot = path.join(data, "installation", "packages", packageDigest);
+	const stage = (digest: string) => runFile(process.execPath, [args[0]!, "stage-client", source, data, digest], { cwd: directory, timeout: 30_000 });
+	await expect(stage(path.basename(firstRoot))).rejects.toThrow("Unreviewed source");
+	expect(await readdir(path.dirname(packageRoot))).not.toContain(packageDigest);
+	expect(JSON.parse((await stage(packageDigest)).stdout)).toEqual({ kind: "client-staged", packageDigest, packageRoot });
+	expect(await readFile(current, "utf8")).toBe(previous);
+	expect(await readdir(data)).not.toContain("client-maintenance.json");
+
+	const receipt = { kind: "client-resumed", connected: true, upgradeRequired: false, ownership: "managed", packageDigest, packageRoot, runtime: process.execPath };
+	async function maintain(value: typeof receipt) {
+		await runFile(process.execPath, [args[0]!, "maintain-client", source, data], {
+			cwd: directory, timeout: 30_000, env: { ...process.env, FIXTURE_RECEIPT: JSON.stringify(value) },
+		});
+		return JSON.parse(await readFile(path.join(data, "client-maintenance.json"), "utf8")).status;
+	}
+	for (const mismatch of [{ connected: false }, { packageDigest: path.basename(firstRoot) }, { packageRoot: firstRoot }, { ownership: "unmanaged" }, { runtime: cli }]) {
+		expect(await maintain({ ...receipt, ...mismatch })).toBe("waiting");
+		expect(await readFile(current, "utf8")).toBe(previous);
+	}
+	expect(await maintain(receipt)).toBe("ready");
+	expect(JSON.parse(await readFile(current, "utf8"))).toEqual({ schema: 1, packageRoot, fingerprint: packageDigest });
 }, 120_000);
 
 test.skipIf(process.platform === "win32")("fresh launcher download and checksum failures stay public, bounded and not ready", async () => {

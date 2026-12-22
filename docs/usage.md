@@ -873,6 +873,45 @@ an explicit serial, for example `adb -s SERIAL shell ...`; replace `SERIAL` with
 device that is actually attached and authorized. The bridge does not authorize
 Android devices or expose an unprotected ADB server.
 
+On macOS, both JavaScript and Python computer calls require the signed
+`~/Applications/Bridge.app`. Allow only the Bridge session you requested.
+Grant OS permissions to Bridge, never to Bun or a temporary helper. A missing,
+older or unverifiable host stops the call; there is no desktop fallback.
+Close the computer session to disconnect. Existing OS privacy entries are not removed.
+
+In a writable managed macOS `computer.run` script, pass the decimal window ID
+and numeric owner PID from `desktop.windows()` to `await desktop.activate(id, pid)`.
+This targets an existing window without launching an application. A successful
+raise does not guarantee focus. Check `result.focused`, then recheck both ID and
+PID with `await desktop.focusedWindow()` before sending input. Stop on mismatch.
+
+The local confirmation offers **Cancel**, **Allow once**, and **Always allow this
+bound host**. Always allow remembers desktop access for the verified local client
+installation and signed Bridge host. Host signature or client installation changes
+require confirmation again. The private grant is stored at
+`~/Library/Application Support/tern-omp-bridge/desktop-grants.json` (0600, directory
+0700), not in the Data Protection Keychain. To require confirmation for new
+sessions again, choose **Revoke desktop access** in Bridge’s menu or run
+`tern-omp-bridge desktop-revoke` locally. Revocation does not terminate already
+open sessions; close those separately. **Test only** never remembers permission.
+Remembered access skips the confirmation, so revoke it before a new Test only check.
+
+For an isolated keyboard check, select **Test only** in that same local confirmation.
+Run `tests/integration/mac-input.acceptance.js` as a computer script in the fresh
+session. The bundled window need not be frontmost. Do not move its caret during
+the check or retry partial input. `keyboardDelivered` requires received key pairs
+and matching text. `inputPermission` (posting), `inputMonitoringPermission`
+(listening) and `axPermission` are separate preflights. `appleEventStatus` is
+zero only for a matching reply from the bundled app; a nonzero status, including
+consent required, is not a pass. The check does not request macOS permissions.
+
+Maintainers with the pinned Apple Development identity can run `bun run build:macos`
+from a clean checkout after a frozen install. This builds a native-architecture
+`dist-macos/Bridge.app` without installing it. After closing active sessions,
+`bun macos/build.ts --upgrade` checks both signatures and atomically exchanges
+the installed and staged bundles. A different certificate, bundle identifier or
+designated requirement is not an upgrade. Recheck permissions after installation.
+
 ### ADB workflow
 
 Run ADB through client-targeted Bash/Eval, not on the agent host. Start with

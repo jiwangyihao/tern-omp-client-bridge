@@ -99,6 +99,7 @@ const sources = new Set([
 	"src/json.ts", "src/protocol.ts", "src/schemas.ts", "src/setup-state.ts",
 	"src/standalone.ts", "src/standalone-profile.ts", "src/wire.ts", "src/runtime/environment.ts",
 	"src/runtime/index.ts", "src/runtime/interactions.ts", "src/runtime/messages.ts", "src/runtime/worker.ts",
+	"src/runtime/mac-computer.ts", "src/runtime/mac-worker.ts", "src/runtime/mac-signature.ts", "src/runtime/mac-wire.ts",
 	"src/transfers/file-picker.ts", "src/transfers/source.ts", "src/transfers/policy.ts",
 ]);
 

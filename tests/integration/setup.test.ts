@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { adminRequest } from "../../src/admin-socket.ts";
 import { ClientResumePlanSchema } from "../../src/route-grant.ts";
 import { afterEach, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -226,7 +227,7 @@ test("failed authentication never replaces a live service or signals its PID", a
 	} finally { await broker.close(); }
 });
 
-async function localSshFixture(root: string) {
+async function localSshFixture(root: string, packageRoot = fileURLToPath(new URL("../../", import.meta.url))) {
 	const data = path.join(root, "plugin data");
 	const remoteRoot = path.join(root, "agent state");
 	const agentDir = path.join(root, "native agent");
@@ -271,7 +272,7 @@ exec sh -c "$command"
 	const env = { ...process.env, PATH: [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter), HOME: home, TERN_OMP_BRIDGE_HOME: path.join(root, "unused-default-state"), PI_CODING_AGENT_DIR: path.join(root, "unused-default-agent"), TERN_CONFIG_DIR: path.join(root, "unused-default-tern") };
 	ownedStates.push({ kind: "server", stateDir: remoteRoot }, { kind: "client", stateDir: path.join(data, "bridge") });
 	async function run(clientExecutable?: string) {
-		const args = [process.execPath, cli, "setup", "--host", "fixture-host", "--plugin-data", data, "--package-root", packageRoot, "--remote-root", remoteRoot, "--agent-dir", agentDir, "--tern-dir", ternDir];
+		const args = [process.execPath, path.join(packageRoot, "src/cli.ts"), "setup", "--host", "fixture-host", "--plugin-data", data, "--package-root", packageRoot, "--remote-root", remoteRoot, "--agent-dir", agentDir, "--tern-dir", ternDir];
 		if (clientExecutable) args.push("--tern-executable", clientExecutable);
 		const child = Bun.spawn(args, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 		const stdout = new Response(child.stdout).text();
@@ -280,6 +281,88 @@ exec sh -c "$command"
 	}
 	return { data, remoteRoot, agentDir, ternDir, release, ternExecutable, env, run };
 }
+
+test.skipIf(process.platform !== "linux").each([false, true])("reviewed cutover preserves old Eval and restores actual owner (launch failure: %p)", async fail => {
+	const root = await fixture();
+	const f = await localSshFixture(root, process.env.BRIDGE_TEST_PREVIOUS_PACKAGE);
+	const setup = await f.run();
+	expect(setup.code, setup.stderr).toBe(0);
+	const { client } = SetupResultSchema.parse(JSON.parse(setup.stdout));
+	const approval = await readFile(path.join(f.data, "client-resume.json"), "utf8");
+	const plan = ClientResumePlanSchema.parse(JSON.parse(approval));
+	const identity = await readFile(path.join(plan.stateDir, "identity.json"));
+	const broker = await readFile(path.join(f.remoteRoot, "server.managed.json"));
+	const stage = path.join(root, "candidate");
+	for (const file of await packageFiles(packageRoot)) {
+		await mkdir(path.dirname(path.join(stage, file)), { recursive: true });
+		await cp(path.join(packageRoot, file), path.join(stage, file));
+	}
+	if (!process.env.BRIDGE_TEST_PREVIOUS_PACKAGE) await writeFile(path.join(stage, "README.md"), "different complete release");
+	if (fail) {
+		const entry = path.join(stage, "src/client.ts");
+		await writeFile(entry, await readFile(entry, "utf8") + '\nif (process.argv[2] === "managed-service") throw new Error("Candidate startup fault");\n');
+	}
+	const { digest } = await inspectSetupPackage(stage);
+	const candidate = path.join(f.data, "installation", "packages", digest);
+	await mkdir(path.dirname(candidate), { recursive: true });
+	await rename(stage, candidate);
+	await symlink(path.join(packageRoot, "node_modules"), path.join(candidate, "node_modules"), "dir");
+	await writePrivateJson(path.join(candidate, ".bridge-installation.json"), { schema: 1, source: digest, runtime: `${process.platform}-${process.arch}` });
+	const current = path.join(f.data, "installation", "current.json");
+	await writePrivateJson(current, { schema: 1, fingerprint: "a".repeat(64) });
+	async function invoke(action: string, pid: number, from: string, expected = 0, id = plan.deviceId) {
+		const child = Bun.spawn([process.execPath, path.join(candidate, "scripts/cutover-client.ts"), action, f.data, digest, String(pid), from, id], { env: f.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+		const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+		expect(code, stderr).toBe(expected);
+		return expected === 1 ? undefined : JSON.parse(stdout);
+	}
+	await invoke("apply", client.pid, "a".repeat(64), 1);
+	await invoke("apply", process.pid, plan.packageDigest, 1);
+	await invoke("apply", client.pid, plan.packageDigest, 1, "client_" + "0".repeat(32));
+	const contextId = `admin-exec:${crypto.randomUUID()}`;
+	const evaluate = (code: string) => adminRequest(f.remoteRoot, { op: "client.execute", clientId: plan.deviceId, contextId, tool: "eval", params: { language: "js", code } }, AbortSignal.timeout(20000));
+	expect(JSON.stringify(await evaluate("globalThis.retained = 912; print(globalThis.retained)"))).toContain("912");
+	expect(await invoke("check", client.pid, plan.packageDigest, 3)).toMatchObject({ status: "busy", proof: { eval: true, digest } });
+	await invoke("apply", client.pid, plan.packageDigest, 1);
+	expect((await serviceHealth("client", plan.stateDir)).endpoint.pid).toBe(client.pid);
+	expect(await readOptionalJson(current)).toMatchObject({ fingerprint: "a".repeat(64) });
+	expect(JSON.stringify(await evaluate("print(globalThis.retained + 1)"))).toContain("913");
+	await adminRequest(f.remoteRoot, { op: "client.context.close", clientId: plan.deviceId, contextId }, AbortSignal.timeout(15000));
+	expect(await invoke("check", client.pid, plan.packageDigest)).toMatchObject({ status: "eligible", pid: client.pid, proof: { eval: true, digest } });
+	expect(await readOptionalJson(current)).toMatchObject({ fingerprint: "a".repeat(64) });
+	const applied = await invoke("apply", client.pid, plan.packageDigest, fail ? 2 : 0);
+	expect(applied.pid).not.toBe(client.pid);
+	if (!fail) {
+		expect(applied).toMatchObject({ status: "applied", packageDigest: digest, runtimeProof: { eval: true, workerPath: path.join(candidate, "src/runtime/worker.ts"), bunPath: process.execPath } });
+		expect(await readOptionalJson(current)).toMatchObject({ fingerprint: digest });
+		const proof = await evaluate(`import p from "node:process"; import { readFileSync } from "node:fs";
+			print(readFileSync("/proc/" + p.ppid + "/cmdline", "utf8"));
+			print(readFileSync("/proc/" + p.ppid + "/status", "utf8").match(/^PPid:.*$/m)[0]);`);
+		expect(JSON.stringify(proof)).toContain(path.join(candidate, "src/runtime/worker.ts"));
+		expect(JSON.stringify(proof)).toContain(`PPid:\\t${applied.pid}`);
+		await invoke("rollback", applied.pid, digest, 1);
+		expect(await readOptionalJson(current)).toMatchObject({ fingerprint: digest });
+		await adminRequest(f.remoteRoot, { op: "client.context.close", clientId: plan.deviceId, contextId }, AbortSignal.timeout(15000));
+	}
+	const restored = fail ? applied : await invoke("rollback", applied.pid, digest);
+	expect(restored).toMatchObject({ status: "restored", packageDigest: plan.packageDigest, serverInstance: applied.serverInstance });
+	expect(await readOptionalJson(current)).toMatchObject({ fingerprint: plan.packageDigest });
+	if (!fail) {
+		const journal = path.join(f.data, "client-cutover.json");
+		const receipt = JSON.parse(await readFile(journal, "utf8"));
+		await writePrivateJson(journal, { ...receipt, activeDigest: null });
+		expect(JSON.stringify(await evaluate("globalThis.retained = 914; print(globalThis.retained)"))).toContain("914");
+		await invoke("recover", process.pid, plan.packageDigest, 1);
+		expect(await readOptionalJson(journal)).toMatchObject({ activeDigest: null });
+		expect(await invoke("recover", restored.pid, plan.packageDigest)).toMatchObject({ status: "restored", pid: restored.pid, instance: restored.instance, serverInstance: restored.serverInstance });
+		expect(await readOptionalJson(journal)).toEqual(receipt);
+		expect(JSON.stringify(await evaluate("print(globalThis.retained + 1)"))).toContain("915");
+		await adminRequest(f.remoteRoot, { op: "client.context.close", clientId: plan.deviceId, contextId }, AbortSignal.timeout(15000));
+	}
+	expect(await readFile(path.join(f.data, "client-resume.json"), "utf8")).toBe(approval);
+	expect(await readFile(path.join(plan.stateDir, "identity.json"))).toEqual(identity);
+	expect(await readFile(path.join(f.remoteRoot, "server.managed.json"))).toEqual(broker);
+}, 120000);
 
 test.skipIf(process.platform === "win32")("failed automatic client update restores the prior package without rewriting approval", async () => {
 	// Detached OS processes perform real SSH/WebSocket registration; a fake clock cannot advance it.

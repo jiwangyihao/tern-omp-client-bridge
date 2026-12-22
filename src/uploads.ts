@@ -50,6 +50,8 @@ interface Upload {
 /** Only fully verified, atomically published assets are eligible for draft attachment. */
 export class UploadStore {
 	readonly #uploads = new Map<string, Upload>();
+	#active = 0;
+	get inFlight(): number { return this.#active; }
 	#closed = false;
 	constructor(private readonly root: string) {}
 
@@ -60,6 +62,7 @@ export class UploadStore {
 		const id = crypto.randomUUID();
 		const upload: Upload = { id, clientId, input, entries: [], directory: path.join(this.root, id + ".partial"), bytesSent: 0, cancelled: false };
 		this.#uploads.set(id, upload);
+		this.#active++;
 		const opening = (async () => {
 			await mkdir(upload.directory, { recursive: true, mode: 0o700 });
 			await protectPrivatePath(upload.directory, true);
@@ -152,6 +155,7 @@ export class UploadStore {
 			upload.directory = destination;
 			if (upload.cancelled) throw new BridgeError("CANCELLED", "Upload cancelled before attachment became available");
 			upload.completed = Object.freeze({ id, viewId: upload.input.viewId, sessionId: upload.input.sessionId, draftToken: upload.input.draftToken, files: Object.freeze(verified.map(file => Object.freeze(file))) });
+			this.#active--;
 			return upload.completed;
 		})();
 		upload.active = finishing;
@@ -176,6 +180,7 @@ export class UploadStore {
 			for (const entry of upload.entries) if (!entry.closed) { await entry.handle.close(); entry.closed = true; }
 			await rm(upload.directory, { recursive: true, force: true });
 			this.#uploads.delete(id);
+			this.#active--;
 		})();
 		return upload.cleanup;
 	}

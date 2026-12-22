@@ -94,6 +94,8 @@ export async function resumeClient(pluginData: string, legacyMigrationConfirmati
 			await assertPreparedClientPackage(data, packageRoot, packageDigest);
 		}
 		const desired = ClientResumePlanSchema.parse({ ...plan, packageRoot, packageDigest, runtime: process.execPath });
+		const hold = await readOptionalJson(path.join(data, "client-cutover.json"));
+		if (hold !== undefined && !z.object({ schema: z.literal(1), activeDigest: z.literal(packageDigest), deviceId: z.literal(plan.deviceId) }).safeParse(hold).success) throw new BridgeError("CLIENT_CUTOVER_PENDING", "A reviewed client release is pinned or awaiting recovery. Use the cutover receipt before changing versions.");
 		if (JSON.stringify(await readOptionalJson(path.join(data, "client-resume.json"))) !== JSON.stringify(raw)) throw new BridgeError("CLIENT_RESUME_CONFLICT", "Recovery authorization changed during package verification; no client was started.");
 		if (raw === undefined) await saveClientResumePlan(data, plan);
 		else await rememberRecoveryInitialization(data);

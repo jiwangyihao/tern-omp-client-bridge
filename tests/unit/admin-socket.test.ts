@@ -27,6 +27,9 @@ const setRequest: AdminRequest = {
 	lease: snapshot.lease, serverInstance: snapshot.serverInstance, expectedRevision: 0, clientIds: ["device-a"],
 };
 function reply(input: AdminRequest): AdminReply {
+	if (input.op === "activity") return { op: input.op, serverInstance: snapshot.serverInstance, pathProof: false,
+		session: 0, direct: 0, disposal: 0, uploads: 0, awaitingAttachment: 0, pending: 0, claimed: 0,
+		inFlight: 0, rpcStarted: 0, rpcPeak: 0, rpcUncertain: 0 };
 	if (input.op === "sessions") return { op: input.op, sessions: [{ sessionId: snapshot.sessionId, panes: snapshot.panes }] };
 	if (input.op === "list") return { op: input.op, devices: snapshot.devices };
 	if (input.op === "client.context.close") return { op: input.op, ok: true };

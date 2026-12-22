@@ -21,6 +21,7 @@ import { armIdleCloseForOwner, cancelIdleCloseForOwner, releaseTabsForOwner } fr
 import { cfgBrowserEnabled, cfgBrowserIdleCloseSec } from "@oh-my-pi/pi-coding-agent/tools/browser/settings";
 import { cfgComputerEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { releaseComputerSessionsForOwner, revokeComputerControlForOwner } from "@oh-my-pi/pi-coding-agent/tools/computer/supervisor";
+import { managedComputer } from "./mac-computer.ts";
 import { closeDaemonClients, daemonClientForProject } from "@oh-my-pi/pi-coding-agent/launch/client";
 import { hasLiveOwnedService, listServices, stopService } from "@oh-my-pi/pi-coding-agent/launch/services";
 import { denyError, requestApproval, resolveApproval, resolveApprovalFromContext } from "@oh-my-pi/pi-coding-agent/tools/approval";
@@ -255,7 +256,7 @@ async function initialize(input: Extract<WorkerInput, { type: "init" }>): Promis
 			get: (target, key) => Object.hasOwn(overrides, key) ? Reflect.get(overrides, key) : Reflect.get(target, key),
 			set: (target, key, value) => Reflect.set(Object.hasOwn(overrides, key) ? overrides : target, key, value),
 		});
-		runtime.preludes.push(createComputerPrelude(scoped), createBrowserPrelude(scoped));
+		runtime.preludes.push(createComputerPrelude(scoped, process.platform === "darwin" ? managedComputer : undefined), createBrowserPrelude(scoped));
 		runtime.tools = new Map((await createTools(scoped, names)).map(tool => [tool.name, guardedTool(tool, () => runtime.current)]));
 		scoped.toolRegistry = runtime.tools;
 		scoped.xdev = createXdevState(scoped, runtime.tools, new Set(runtime.tools.keys()));

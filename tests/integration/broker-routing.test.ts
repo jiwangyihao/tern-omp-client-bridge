@@ -193,6 +193,10 @@ test("paired peers keep call receipts, handles, updates and disposal on their or
 		const update = await Promise.race([progress.promise, active.then(() => { throw new Error("Missing in-flight update"); })]);
 		const issued = z.object({ async: z.object({ jobId: z.string() }), clientBridge: z.object({ target: z.object({ requestId: z.string(), device: z.object({ id: z.string() }) }) }) }).parse(update.details);
 		expect(issued.clientBridge.target.device.id).toBe(owner.clientId);
+		if (process.platform === "linux") {
+			const activity = await adminRequest(join(f.root, "server"), { op: "activity" }, AbortSignal.timeout(5000));
+			expect(activity).toMatchObject({ session: 1, direct: 0, disposal: 0, inFlight: 1, rpcStarted: 1, rpcPeak: 1 });
+		}
 		const handle = `proc://${issued.async.jobId}`;
 		const receipt = `proc://client-bridge-call/${issued.clientBridge.target.requestId}`;
 		expect(text(await f.broker.invoke(view.sessionId, "ctx", "eval", {}, foreign))).toContain("other");
@@ -529,6 +533,37 @@ test("directed intents require the exact live channel and draft, never a sibling
 		expect((await resolveView(client, f.broker, "owned-view", replacement)).destinationId).toBe(replacement.destination.id);
 	} finally { await f.close(); }
 }, 60000);
+
+test.skipIf(process.platform !== "linux")("admin activity counts the upload-to-attachment handoff once, even after finish retries", async () => {
+	const f = await fixture(0);
+	const writer = await paired(f.server.endpoint, join(f.root, "writer"));
+	const activity = () => adminRequest(join(f.root, "server"), { op: "activity" }, AbortSignal.timeout(5000));
+	try {
+		const draft = draftOwners.get(f.broker)!;
+		const view = { viewId: "view", sessionId: "conversation", draftToken: "draft" };
+		const resolve = UiIntentReceiptSchema.parse(await writer.peer.request("ui.intent", { kind: "resolve", viewId: view.viewId, destinationId: draft.destination.id }));
+		await draft.intent(resolve.id);
+		await f.broker.claimIntent(resolve.id, view.sessionId, view.draftToken, draft.destination.id);
+		await f.broker.finishIntent(resolve.id);
+		const idle = await activity();
+		expect(idle).toMatchObject({ op: "activity", inFlight: 0, rpcStarted: 0, rpcUncertain: 0 });
+		const { id } = z.object({ id: z.string() }).parse(await writer.peer.request("upload.begin", { ...view, files: [{ name: "empty", size: 0 }] }));
+		expect(await activity()).toMatchObject({ uploads: 1, inFlight: 1 });
+		const finish = () => writer.peer.request("upload.finish", { id, sha256: [new Bun.CryptoHasher("sha256").digest("hex")] });
+		await finish();
+		const waiting = await activity();
+		expect(waiting).toMatchObject({ uploads: 0, awaitingAttachment: 1, inFlight: 1 });
+		expect(await activity()).toEqual(waiting);
+		const attach = UiIntentReceiptSchema.parse(await writer.peer.request("ui.intent", { ...view, kind: "attach", transferId: id }));
+		await draft.intent(attach.id);
+		await finish();
+		expect(await activity()).toMatchObject({ awaitingAttachment: 0, pending: 1, inFlight: 1 });
+		await f.broker.claimIntent(attach.id, view.sessionId, view.draftToken, draft.destination.id);
+		expect(await activity()).toMatchObject({ pending: 0, claimed: 1, inFlight: 1 });
+		await f.broker.finishIntent(attach.id);
+		expect(await activity()).toEqual(idle);
+	} finally { writer.close(); await f.close(); }
+}, 30000);
 
 test("broker rejects upload admission and every continuation after native draft revocation", async () => {
 	const f = await fixture(0);

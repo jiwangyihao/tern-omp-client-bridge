@@ -12,12 +12,13 @@ import { readPathInput } from "./path-input.ts";
 import { remotePath } from "./route-grant.ts";
 import { assertSupportedRuntime, writePrivateJson } from "./config.ts";
 import { BridgeError, PROTOCOL_VERSION } from "./protocol.ts";
-import { localPath, openDevice, verifyHost, type StandaloneDevice } from "./standalone-profile.ts";
+import { localPath, openDevice, openLegacyDevice, verifyHost, type StandaloneDevice } from "./standalone-profile.ts";
 
 const version = `bridge-client ${metadata.version} (protocol ${PROTOCOL_VERSION}, ${process.platform}-${process.arch})`;
 const help = `${version}
 Usage: bridge-client PUBLIC [--state-dir DIR] [--name NAME]
        bridge-client CONNECT --host [USER@]HOST --known-hosts FILE [--port PORT] [--state-dir DIR]
+       bridge-client connect --state-dir DIR  (existing legacy standalone profile only)
        bridge-client paths-approve --host [USER@]HOST --known-hosts FILE [--port PORT] [--state-dir DIR] --relay-root PATH --file FILE
        bridge-client paths-pause | paths-resume | paths-revoke [--state-dir DIR]
        bridge-client --version | --help
@@ -44,7 +45,7 @@ function display(value: string): string {
 	return JSON.stringify(value).replace(/[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
-async function connect(stateDir: string, device: StandaloneDevice, host: string, port: number, knownHosts: string) {
+async function connect(stateDir: string, device: StandaloneDevice, host: string, port: number, knownHosts: string, legacy?: { preferredIp?: string }) {
 	const stop = new AbortController();
 	const interrupt = () => stop.abort();
 	process.once("SIGINT", interrupt);
@@ -65,9 +66,9 @@ async function connect(stateDir: string, device: StandaloneDevice, host: string,
 	let client: ClientService | undefined;
 	try {
 		console.error(`Connecting ${device.identity.device.id} to ${host}:${port}. Ctrl-C to stop. No automatic binding.`);
-		client = await startClientService({ stateDir, identity: device.identity, serverName: host, onInteraction, pathPluginData: path.join(stateDir, "paths"),
+		client = await startClientService({ stateDir, identity: device.identity, serverName: host, onInteraction, pathPluginData: legacy ? undefined : path.join(stateDir, "paths"),
 			// An unrestricted SSH login must not start a shell or select a different relay.
-			connection: { kind: "ssh", host, remoteCommand: "false", dedicatedKey: { identityFile: device.identityFile, knownHosts, port } } });
+			connection: { kind: "ssh", host, remoteCommand: "false", dedicatedKey: { identityFile: device.identityFile, knownHosts, port, preferredIp: legacy?.preferredIp } } });
 		await client.waitForConnection(AbortSignal.any([stop.signal, AbortSignal.timeout(30000)]));
 		if (!stop.signal.aborted) {
 			console.error("Signed registration complete. Reconnects use only authorized paths. Ctrl-C to stop.");
@@ -90,6 +91,16 @@ async function connect(stateDir: string, device: StandaloneDevice, host: string,
 async function main([command, ...args]: string[]) {
 	if (!args.length && (!command || command === "--help" || command === "-h")) { console.log(help); return; }
 	if (!args.length && command === "--version") { console.log(version); return; }
+	if (command === "connect") {
+		const dir = options(args, ["state-dir"])["state-dir"];
+		if (!dir) throw new BridgeError("USAGE", "Legacy connect requires --state-dir DIR.");
+		assertSupportedRuntime();
+		const stateDir = localPath(dir);
+		const device = await openLegacyDevice(stateDir);
+		try { await connect(stateDir, device, device.host, device.port, device.knownHosts, device); }
+		finally { await device.release(); }
+		return;
+	}
 	const approve = command === "paths-approve";
 	const control = command === "paths-pause" || command === "paths-resume" || command === "paths-revoke";
 	if (!approve && !control && command !== "PUBLIC" && command !== "CONNECT") throw new BridgeError("USAGE", "Expected PUBLIC or CONNECT. See --help.");

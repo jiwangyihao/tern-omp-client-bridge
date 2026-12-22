@@ -19,6 +19,7 @@ import { BINDING_HELP, bindingCommand, bindingTerminalText, parseBindingArgument
 import { CLIENT_CONTROL_HELP, isClientControlVerb, parseClientControlArguments, runClientControlCommand } from "./client-control-cli.ts";
 import { approveClientPaths, disableClientPaths, setClientPathsPaused } from "./client-paths.ts";
 import { buildElevenPathInput } from "./path-enrollment.ts";
+import { DesktopGrants } from "../macos/grants.ts";
 
 const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
 
@@ -41,6 +42,7 @@ const HELP = `Usage: tern-omp-bridge COMMAND [OPTIONS]
   paths-template --ports FILE --broker-public-key FILE --ssh-host-key FILE
   paths-approve --plugin-data ABS_PATH --file FILE     approve the reviewed candidate manifest locally
   paths-pause | paths-resume | paths-revoke --plugin-data ABS_PATH
+  desktop-revoke                                    revoke locally remembered desktop access
   server [--state-dir PATH] [--port N]
   relay [--state-dir PATH]
   client --host SSH_ALIAS
@@ -98,6 +100,7 @@ const OPTIONS: Record<string, readonly string[]> = {
 	relay: ["state-dir"],
 	client: ["host", "name", "state-dir", "cwd", "remote-command", "plugin-data"],
 	"broker-path-key": ["state-dir"],
+	"desktop-revoke": [],
 	"paths-template": ["ports", "broker-public-key", "ssh-host-key"],
 	"paths-approve": ["plugin-data", "file"],
 	"paths-pause": ["plugin-data"], "paths-resume": ["plugin-data"], "paths-revoke": ["plugin-data"],
@@ -201,6 +204,10 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 		return value;
 	}
 	switch (command) {
+		case "desktop-revoke":
+			new DesktopGrants().revoke();
+			console.log("Remembered desktop access revoked. New sessions require local confirmation.");
+			break;
 		case "broker-path-key": {
 			const root = required("state-dir");
 			if (!path.isAbsolute(root)) throw new BridgeError("USAGE", "Specify the absolute broker state directory.");

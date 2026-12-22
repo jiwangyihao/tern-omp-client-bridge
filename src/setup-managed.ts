@@ -13,6 +13,8 @@ import { acquireSetupLock, privateDirectory, processExists, readOptionalJson } f
 import { inspectSetupPackage } from "./setup-payload.ts";
 import { validateClientResumeLaunch } from "./client-resume.ts";
 import { stopLegacyClientForMigration } from "./client-migration.ts";
+import { installedRuntimePins } from "./runtime-pins.ts";
+import { probeRuntime } from "../scripts/probe-runtime.ts";
 
 const KindSchema = z.enum(["server", "client"]);
 const RecordSchema = z.object({
@@ -46,6 +48,8 @@ export interface ManagedOptions {
 	resumePluginData?: string;
 	/** Recovery preserves any live client; update may switch an authenticated idle client. */
 	clientMaintenance?: "recover" | "update";
+	/** Never substitute another live instance or start from stale review evidence. */
+	cutover?: { instance: string; pid: number; digest: string; serverInstance: string; beforeShutdown: () => Promise<void>; probe: boolean };
 	/** Explicit human-reviewed legacy migration only; never forwarded to the child. */
 	legacyMigrationConfirmation?: string;
 }
@@ -130,6 +134,8 @@ export async function ensureManagedService(options: ManagedOptions): Promise<Man
 		const identity = options.kind === "client" ? await loadClientIdentity(stateDir, { expectedDeviceId: options.expectedDeviceId }) : undefined;
 		let health: ServiceHealth | undefined;
 		try { health = await serviceHealth(options.kind, stateDir); } catch { /* Inspect process ownership before considering a restart. */ }
+		const cutover = options.cutover;
+		if (cutover && (options.clientMaintenance !== "update" || !health?.connected || health.serverInstance !== cutover.serverInstance || health.endpoint.pid !== cutover.pid || record?.instance !== cutover.instance || record.pid !== cutover.pid || record.packageDigest !== cutover.digest || requestedDigest === cutover.digest)) throw new BridgeError("SERVICE_CONFLICT", "Reviewed client or broker changed; no cutover was admitted.");
 		if (health && identity && health.deviceId !== identity.device.id) throw new BridgeError("SERVICE_IDENTITY_CONFLICT", "The running client does not match the saved identity. Setup will not overwrite its connection metadata.");
 		if (options.verifyExistingClient) {
 			if (!health || options.kind !== "client" || options.clientMaintenance) throw new BridgeError("SERVICE_HOST_UNPROVEN", "The preflight-proven client is no longer available for reuse. Retry setup without replacing its original connection.");
@@ -142,6 +148,7 @@ export async function ensureManagedService(options: ManagedOptions): Promise<Man
 			health = undefined; record = undefined;
 		} else if (options.clientMaintenance === "update" && identity && health && record?.packageDigest !== requestedDigest) {
 			const outcome = record ? await requestClientUpdate(record, health, identity.device.id, async () => {
+				await cutover?.beforeShutdown();
 				if (options.resumePluginData !== undefined) await validateClientResumeLaunch(options);
 			}) : "unmanaged";
 			if (outcome === "updated") { health = undefined; record = undefined; }
@@ -167,14 +174,16 @@ export async function ensureManagedService(options: ManagedOptions): Promise<Man
 			}
 			const log = await open(path.join(stateDir, `${options.kind}.service.log`), "w", 0o600);
 			try {
-				const child = spawn(process.execPath, args, { cwd: options.packageRoot, detached: true, stdio: ["ignore", log.fd, log.fd], windowsHide: true });
+				const env = cutover?.probe ? { ...process.env, TERN_BRIDGE_PROBE_DIGEST: requestedDigest } : undefined;
+				const child = spawn(process.execPath, args, { cwd: options.packageRoot, env, detached: true, stdio: ["ignore", log.fd, log.fd], windowsHide: true });
 				launched = child;
 				await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
 				child.unref();
 			} finally { await log.close(); }
 			reused = false;
 		}
-		const deadline = Date.now() + 35000;
+		// A reviewed candidate must finish its isolated Eval probe before publishing health.
+		const deadline = Date.now() + (cutover?.probe ? 80000 : 35000);
 		while (!health || (!health.connected && !options.clientMaintenance)) {
 			if (launched && (launched.exitCode !== null || launched.signalCode !== null)) throw new BridgeError("SERVICE_START_FAILED", "The owned client process exited before becoming available; inspect its private service log.");
 			if (Date.now() >= deadline) throw new BridgeError("SERVICE_NOT_READY", options.kind === "client" ? "The client did not complete signed SSH registration. Check trusted SSH access and the private client service log, then retry." : "The background broker did not become healthy. Check the private server service log and retry.");
@@ -220,6 +229,7 @@ export async function runManagedService(options: ManagedOptions): Promise<void> 
 	}, { exitOnly: true });
 	let service: { endpoint: Endpoint; close(): Promise<void> } | undefined;
 	try {
+		let runtimeProof: unknown;
 		if (options.resumePluginData !== undefined) await validateClientResumeLaunch(options, true);
 		const { digest } = await inspectSetupPackage(options.packageRoot);
 		if (options.expectedPackageDigest !== undefined && digest !== options.expectedPackageDigest) throw new BridgeError("CLIENT_RESUME_PACKAGE_CONFLICT", "The approved bridge package changed before the child started. Run explicit setup to review it.");
@@ -230,11 +240,17 @@ export async function runManagedService(options: ManagedOptions): Promise<void> 
 		else {
 			if (!options.host || !options.remoteCommand) throw new BridgeError("USAGE", "A managed client requires an SSH host and a remote relay command.");
 			const identity = await loadClientIdentity(stateDir, { expectedDeviceId: options.expectedDeviceId });
+			if (process.env.TERN_BRIDGE_PROBE_DIGEST) {
+				if (process.env.TERN_BRIDGE_PROBE_DIGEST !== digest) throw new Error("Cutover package changed");
+				delete process.env.TERN_BRIDGE_PROBE_DIGEST;
+				await installedRuntimePins(options.packageRoot);
+				runtimeProof = await probeRuntime(digest);
+			}
 			// Recheck revocation after package/identity IO, immediately before creating the client.
 			if (options.resumePluginData !== undefined) await validateClientResumeLaunch(options, true);
 			service = await startClientService({ stateDir, identity, serverName: options.host, pathPluginData: options.resumePluginData, connection: { kind: "ssh", host: options.host, remoteCommand: options.remoteCommand }, lifecycle: { instance, packageDigest: digest, onShutdown: () => stopped.resolve() } });
 		}
-		await writePrivateJson(recordFile, { schema: 1, kind: options.kind, pid: process.pid, instance, ownership: "managed", startedAt: Date.now(), packageRoot: path.resolve(options.packageRoot), packageDigest: digest, runtime: process.execPath, ...(options.host ? { host: options.host } : {}) });
+		await writePrivateJson(recordFile, { schema: 1, kind: options.kind, pid: process.pid, instance, ownership: "managed", startedAt: Date.now(), packageRoot: path.resolve(options.packageRoot), packageDigest: digest, runtime: process.execPath, runtimeProof, ...(options.host ? { host: options.host } : {}) });
 		await stopped.promise;
 	} finally {
 		try {

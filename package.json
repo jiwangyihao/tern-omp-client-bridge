@@ -1,6 +1,6 @@
 {
   "name": "@jiwangyihao/tern-omp-client-bridge",
-  "version": "0.6.11",
+  "version": "0.6.12",
   "description": "Client capabilities and human transfers for Tern's native remote OMP GUI",
   "license": "MPL-2.0",
   "type": "module",
@@ -14,7 +14,7 @@
     ".": "./src/index.ts",
     "./omp": "./src/omp/extension.ts"
   },
-  "files": ["plugin.toml", "src", "scripts", "tern", "docs", "README.md", "CONTEXT.md", "LICENSE", "bun.lock", "tsconfig.json"],
+  "files": ["plugin.toml", "src", "scripts", "macos", "tern", "docs", "README.md", "CONTEXT.md", "LICENSE", "bun.lock", "tsconfig.json"],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test ./tests ./scripts/packaging.test.ts",
@@ -22,6 +22,7 @@
     "test:integration": "bun test ./tests/integration",
     "build": "bun scripts/build.ts",
     "build:client": "bun scripts/build-client.ts",
+    "build:macos": "bun macos/build.ts",
     "build:release": "python3 scripts/release.py",
     "bridge": "bun src/cli.ts",
     "test:packaging": "bun test ./scripts/packaging.test.ts",
